@@ -1,0 +1,27 @@
+.kilo
+.pytest_cache/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Datasets (kullanici verisi - ornekler haric)
+datasets/*.txt
+!datasets/names.txt
+!datasets/shakespeare.txt
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Cikti / gecici
+*.log
+/tmp/
+llm_weights_*.json
+llm_arch_*.json

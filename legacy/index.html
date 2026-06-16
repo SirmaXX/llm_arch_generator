@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LLM Mimari Oluşturucu (Sürükle & Bırak)</title>
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; height: 100vh; overflow: hidden; background: #1e1e1e; color: #fff; }
+        #sidebar { width: 280px; background: #252526; border-right: 1px solid #3e3e42; padding: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; overflow-y: auto; }
+        #sidebar h3 { margin: 15px 0 5px 0; color: #cccccc; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid #3e3e42; padding-bottom: 4px; }
+        #sidebar h3:first-child { margin-top: 0; }
+        .draggable-item { background: #3c3c3c; padding: 10px; border-radius: 6px; cursor: grab; border: 1px solid #505050; font-size: 13px; transition: all 0.2s; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+        .draggable-item:hover { background: #4c4c4c; border-color: #007acc; }
+        .draggable-item:active { cursor: grabbing; }
+        .info-icon { font-size: 11px; color: #888; margin-left: auto; cursor: help; }
+        #canvas { flex-grow: 1; background: #1e1e1e; position: relative; overflow: hidden; background-image: radial-gradient(#3e3e42 1px, transparent 1px); background-size: 20px 20px; }
+        .node { position: absolute; background: #2d2d30; border: 1px solid #007acc; border-radius: 8px; width: 180px; padding: 0; box-shadow: 0 4px 12px rgba(0,0,0,0.4); cursor: move; user-select: none; z-index: 1; }
+        .node-header { background: #007acc; color: white; padding: 8px; border-radius: 7px 7px 0 0; text-align: center; font-weight: bold; font-size: 13px; }
+        .node-content { padding: 10px; font-size: 12px; color: #cccccc; }
+        .port { width: 14px; height: 14px; background: #888; border: 2px solid #2d2d30; border-radius: 50%; position: absolute; cursor: crosshair; transition: background 0.2s; }
+        .port:hover { background: #4ec9b0; }
+        .port-in { left: -8px; top: 50%; transform: translateY(-50%); }
+        .port-out { right: -8px; top: 50%; transform: translateY(-50%); }
+        #connections { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+        
+        #code-panel { position: absolute; bottom: 20px; right: 20px; width: 500px; height: 400px; background: #1e1e1e; border: 1px solid #3e3e42; border-radius: 8px; flex-direction: column; z-index: 20; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+        .panel-header { padding: 10px; background: #2d2d30; border-radius: 8px 8px 0 0; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #3e3e42; }
+        .panel-header span { font-weight: bold; font-size: 13px; }
+        .panel-actions { display: flex; gap: 8px; }
+        .panel-actions button { padding: 4px 10px; font-size: 12px; border-radius: 4px; border: none; cursor: pointer; font-weight: bold; }
+        .btn-run { background: #238636; color: white; }
+        .btn-run:hover { background: #2ea043; }
+        .btn-run:disabled { background: #555; cursor: not-allowed; }
+        .btn-close { background: #c75450; color: white; }
+        .btn-close:hover { background: #da6d6a; }
+        
+        #code-output { flex-grow: 1; padding: 15px; margin: 0; overflow: auto; font-family: 'Consolas', 'Monaco', monospace; font-size: 12px; color: #d4d4d4; white-space: pre-wrap; }
+        
+        #console-panel { position: absolute; bottom: 20px; right: 20px; width: 500px; height: 400px; background: #1e1e1e; border: 1px solid #3e3e42; border-radius: 8px; flex-direction: column; z-index: 21; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+        #console-output { flex-grow: 1; padding: 15px; margin: 0; overflow-y: auto; font-family: 'Consolas', 'Monaco', monospace; font-size: 12px; color: #4ec9b0; white-space: pre-wrap; }
+        
+        .btn-group { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-top: 15px; border-top: 1px solid #3e3e42; }
+        button.action-btn { background: #0e639c; color: white; border: none; padding: 10px; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 13px; transition: background 0.2s; }
+        button.action-btn:hover { background: #1177bb; }
+        button.secondary { background: #3c3c3c; }
+        button.secondary:hover { background: #4c4c4c; }
+        
+        select { background: #3c3c3c; color: #fff; border: 1px solid #505050; padding: 8px; border-radius: 4px; width: 100%; cursor: pointer; font-size: 13px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div id="sidebar">
+        <h3>Hazır Mimariler</h3>
+        <select id="preset-select" onchange="loadPreset(this.value)">
+            <option value="">-- Örnek Seçin --</option>
+            <option value="gpt2_relu">GPT-2 Lite (ReLU)</option>
+            <option value="modern_swiglu">Modern LLM (SwiGLU)</option>
+            <option value="deep_linear">Derin Doğrusal (Linear)</option>
+        </select>
+        
+        <h3>Girdi / Çıktı</h3>
+        <div class="draggable-item" draggable="true" data-type="embedding" title="Kelime ve pozisyon bilgisini sayısal vektörlere (embedding) dönüştürür.">
+            <span>Token & Pozisyon Embedding</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+        <div class="draggable-item" draggable="true" data-type="output" title="Modelin nihai tahminlerini kelime dağarcığı (vocab) olasılıklarına (logits) dönüştürür.">
+            <span>LM Head (Çıkış)</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+
+        <h3>Normalizasyon</h3>
+        <div class="draggable-item" draggable="true" data-type="rmsnorm" title="Kök Ortalama Kare (RMS) Normalizasyonu. Aktivasyonları stabilize eder, modern modellerde (Llama vb.) tercih edilir.">
+            <span>RMSNorm</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+
+        <h3>Dikkat Mekanizması</h3>
+        <div class="draggable-item" draggable="true" data-type="attention" title="Multi-Head Attention. Dizideki tüm kelimeler arası ilişkiyi (self-attention) hesaplar ve bağlamı anlar.">
+            <span>Multi-Head Attention</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+
+        <h3>Aktivasyon & MLP</h3>
+        <div class="draggable-item" draggable="true" data-type="swiglu" title="SwiGLU: LLaMA ve modern modellerde kullanılan, Swish aktivasyonlu kapılı doğrusal birim (Gate + Up -> Swish * Up -> Down).">
+            <span>SwiGLU MLP</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+        <div class="draggable-item" draggable="true" data-type="relu" title="ReLU (Rectified Linear Unit): Klasik ve hızlı aktivasyon fonksiyonu. Negatif değerleri sıfırlar.">
+            <span>ReLU MLP</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+        <div class="draggable-item" draggable="true" data-type="linear" title="Doğrusal (Linear) dönüşüm katmanı. Basit matris çarpımı yapar, genellikle projeksiyon için kullanılır.">
+            <span>Linear Katman</span>
+            <span class="info-icon">ℹ️</span>
+        </div>
+        
+        <div class="btn-group">
+            <button class="action-btn" onclick="generateCode()">Python Kodu Üret</button>
+            <button class="action-btn secondary" onclick="clearCanvas()">Tuvali Temizle</button>
+        </div>
+    </div>
+    
+    <div id="canvas">
+        <svg id="connections"></svg>
+    </div>
+    
+    <div id="code-panel">
+        <div class="panel-header">
+            <span>Üretilen Python Kodu</span>
+            <div class="panel-actions">
+                <button class="btn-run" id="btn-run" onclick="runInBrowser()">▶ Tarayıcıda Çalıştır</button>
+                <button class="btn-close" onclick="closeCodePanel()">Kapat</button>
+            </div>
+        </div>
+        <pre id="code-output"></pre>
+    </div>
+
+    <div id="console-panel">
+        <div class="panel-header">
+            <span>Çıktı Konsolu</span>
+            <button class="btn-close" onclick="closeConsole()">Kapat</button>
+        </div>
+        <pre id="console-output"></pre>
+    </div>
+
+    <script>
+        let nodeIdCounter = 0;
+        let nodes = [];
+        let connections = [];
+        let isDrawingConnection = false;
+        let connectionStart = null;
+        let tempLine = null;
+
+        const canvas = document.getElementById('canvas');
+        const svg = document.getElementById('connections');
+        const codePanel = document.getElementById('code-panel');
+        const codeOutput = document.getElementById('code-output');
+        const consolePanel = document.getElementById('console-panel');
+        const consoleOutput = document.getElementById('console-output');
+        const btnRun = document.getElementById('btn-run');
+
+        window.consoleOutputAppend = function(text) {
+            consoleOutput.textContent += text;
+            consoleOutput.scrollTop = consoleOutput.scrollHeight;
+        };
+
+        document.querySelectorAll('.draggable-item').forEach(item => {
+            item.addEventListener('dragstart', (e) => {
+                e.dataTransfer.setData('type', item.dataset.type);
+                e.dataTransfer.setData('label', item.querySelector('span').innerText);
+            });
+        });
+
+        canvas.addEventListener('dragover', (e) => e.preventDefault());
+        canvas.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const type = e.dataTransfer.getData('type');
+            const label = e.dataTransfer.getData('label');
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left - 90;
+            const y = e.clientY - rect.top - 20;
+            createNode(type, label, x, y);
+        });
+
+        function createNode(type, label, x, y) {
+            const id = 'node_' + (++nodeIdCounter);
+            const node = document.createElement('div');
+            node.className = 'node';
+            node.id = id;
+            node.style.left = x + 'px';
+            node.style.top = y + 'px';
+            node.dataset.type = type;
+            
+            node.innerHTML = `
+                <div class="node-header">${label}</div>
+                <div class="node-content">Tip: ${type.toUpperCase()}</div>
+                <div class="port port-in" data-node="${id}" data-dir="in"></div>
+                <div class="port port-out" data-node="${id}" data-dir="out"></div>
+            `;
+            
+            canvas.appendChild(node);
+            nodes.push({ id, type, label, x, y, el: node });
+            
+            let isDragging = false;
+            let startX, startY, initialX, initialY;
+            
+            node.addEventListener('mousedown', (e) => {
+                if (e.target.classList.contains('port')) return;
+                isDragging = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                initialX = node.offsetLeft;
+                initialY = node.offsetTop;
+                node.style.zIndex = 100;
+                e.stopPropagation();
+            });
+            
+            document.addEventListener('mousemove', (e) => {
+                if (isDragging) {
+                    const dx = e.clientX - startX;
+                    const dy = e.clientY - startY;
+                    node.style.left = (initialX + dx) + 'px';
+                    node.style.top = (initialY + dy) + 'px';
+                    updateConnections();
+                }
+                if (isDrawingConnection && tempLine) {
+                    const rect = canvas.getBoundingClientRect();
+                    const endX = e.clientX - rect.left;
+                    const endY = e.clientY - rect.top;
+                    tempLine.setAttribute('d', `M ${connectionStart.x} ${connectionStart.y} C ${connectionStart.x + 50} ${connectionStart.y}, ${endX - 50} ${endY}, ${endX} ${endY}`);
+                }
+            });
+            
+            document.addEventListener('mouseup', () => {
+                if (isDragging) {
+                    isDragging = false;
+                    node.style.zIndex = 1;
+                }
+                if (isDrawingConnection) {
+                    isDrawingConnection = false;
+                    if (tempLine) {
+                        tempLine.remove();
+                        tempLine = null;
+                    }
+                    connectionStart = null;
+                }
+            });
+
+            const ports = node.querySelectorAll('.port');
+            ports.forEach(port => {
+                port.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    if (port.dataset.dir === 'out') {
+                        isDrawingConnection = true;
+                        const rect = canvas.getBoundingClientRect();
+                        connectionStart = {
+                            node: id,
+                            x: port.getBoundingClientRect().left - rect.left + 7,
+                            y: port.getBoundingClientRect().top - rect.top + 7
+                        };
+                        tempLine = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                        tempLine.setAttribute('stroke', '#007acc');
+                        tempLine.setAttribute('stroke-width', '2');
+                        tempLine.setAttribute('fill', 'none');
+                        tempLine.setAttribute('stroke-dasharray', '4,4');
+                        svg.appendChild(tempLine);
+                    }
+                });
+                
+                port.addEventListener('mouseup', (e) => {
+                    e.stopPropagation();
+                    if (isDrawingConnection && port.dataset.dir === 'in' && connectionStart.node !== id) {
+                        connections.push({ from: connectionStart.node, to: id });
+                        updateConnections();
+                    }
+                });
+            });
+            return id;
+        }
+
+        const presets = {
+            "gpt2_relu": {
+                nodes: [
+                    { type: 'embedding', label: 'Embedding', x: 300, y: 50 },
+                    { type: 'rmsnorm', label: 'RMSNorm 1', x: 300, y: 150 },
+                    { type: 'attention', label: 'Multi-Head Attn', x: 300, y: 250 },
+                    { type: 'rmsnorm', label: 'RMSNorm 2', x: 300, y: 350 },
+                    { type: 'relu', label: 'ReLU MLP', x: 300, y: 450 },
+                    { type: 'output', label: 'LM Head', x: 300, y: 550 }
+                ],
+                connections: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]
+            },
+            "modern_swiglu": {
+                nodes: [
+                    { type: 'embedding', label: 'Embedding', x: 300, y: 50 },
+                    { type: 'rmsnorm', label: 'RMSNorm 1', x: 300, y: 150 },
+                    { type: 'attention', label: 'Multi-Head Attn', x: 300, y: 250 },
+                    { type: 'rmsnorm', label: 'RMSNorm 2', x: 300, y: 350 },
+                    { type: 'swiglu', label: 'SwiGLU MLP', x: 300, y: 450 },
+                    { type: 'output', label: 'LM Head', x: 300, y: 550 }
+                ],
+                connections: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]
+            },
+            "deep_linear": {
+                nodes: [
+                    { type: 'embedding', label: 'Embedding', x: 300, y: 50 },
+                    { type: 'linear', label: 'Linear 1', x: 300, y: 150 },
+                    { type: 'relu', label: 'ReLU', x: 300, y: 250 },
+                    { type: 'linear', label: 'Linear 2', x: 300, y: 350 },
+                    { type: 'output', label: 'LM Head', x: 300, y: 450 }
+                ],
+                connections: [[0, 1], [1, 2], [2, 3], [3, 4]]
+            }
+        };
+
+        function loadPreset(key) {
+            if (!key) return;
+            clearCanvas();
+            const preset = presets[key];
+            const idMap = {};
+            
+            preset.nodes.forEach((n, idx) => {
+                const id = createNode(n.type, n.label, n.x, n.y);
+                idMap[idx] = id;
+            });
+            
+            preset.connections.forEach(([fromIdx, toIdx]) => {
+                connections.push({ from: idMap[fromIdx], to: idMap[toIdx] });
+            });
+            
+            updateConnections();
+            document.getElementById('preset-select').value = "";
+        }
+
+        function updateConnections() {
+            svg.innerHTML = '';
+            connections.forEach(conn => {
+                const fromNode = document.getElementById(conn.from);
+                const toNode = document.getElementById(conn.to);
+                if (!fromNode || !toNode) return;
+                
+                const fromPort = fromNode.querySelector('.port-out');
+                const toPort = toNode.querySelector('.port-in');
+                
+                const rect = canvas.getBoundingClientRect();
+                const x1 = fromPort.getBoundingClientRect().left - rect.left + 7;
+                const y1 = fromPort.getBoundingClientRect().top - rect.top + 7;
+                const x2 = toPort.getBoundingClientRect().left - rect.left + 7;
+                const y2 = toPort.getBoundingClientRect().top - rect.top + 7;
+                
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', `M ${x1} ${y1} C ${x1 + 60} ${y1}, ${x2 - 60} ${y2}, ${x2} ${y2}`);
+                path.setAttribute('stroke', '#4ec9b0');
+                path.setAttribute('stroke-width', '3');
+                path.setAttribute('fill', 'none');
+                svg.appendChild(path);
+            });
+        }
+
+        function clearCanvas() {
+            nodes.forEach(n => n.el.remove());
+            nodes = [];
+            connections = [];
+            svg.innerHTML = '';
+            codePanel.style.display = 'none';
+            consolePanel.style.display = 'none';
+            nodeIdCounter = 0;
+        }
+
+        function closeCodePanel() { codePanel.style.display = 'none'; }
+        function closeConsole() { consolePanel.style.display = 'none'; }
+
+        function generateCode() {
+            let sortedNodes = [...nodes].sort((a, b) => a.y - b.y);
+            let hasSwiglu = sortedNodes.some(n => n.type === 'swiglu');
+            let hasRelu = sortedNodes.some(n => n.type === 'relu');
+            let hasAttention = sortedNodes.some(n => n.type === 'attention');
+            
+            let code = `# LLM Mimari Oluşturucu tarafından üretilen kod\n`;
+            code += `# Bağımlılıksız, saf Python (Karpathy micrograd tarzı)\n\n`;
+            code += `import os, math, random\n`;
+            code += `random.seed(42)\n\n`;
+            
+            code += `# --- 1. OTOMATİK TÜREV (AUTOGRAD) ---\n`;
+            code += `class Value:\n`;
+            code += `    __slots__ = ('data', 'grad', '_children', '_local_grads')\n`;
+            code += `    def __init__(self, data, children=(), local_grads=()):\n`;
+            code += `        self.data, self.grad, self._children, self._local_grads = data, 0, children, local_grads\n`;
+            code += `    def __add__(self, o): o = o if isinstance(o, Value) else Value(o); return Value(self.data + o.data, (self, o), (1, 1))\n`;
+            code += `    def __radd__(self, o): return self + o\n`;
+            code += `    def __mul__(self, o): o = o if isinstance(o, Value) else Value(o); return Value(self.data * o.data, (self, o), (o.data, self.data))\n`;
+            code += `    def __rmul__(self, o): return self * o\n`;
+            code += `    def __sub__(self, o): return self + (-o)\n`;
+            code += `    def __rsub__(self, o): return o + (-self)\n`;
+            code += `    def __truediv__(self, o): return self * o**-1\n`;
+            code += `    def __rtruediv__(self, o): return o * self**-1\n`;
+            code += `    def __pow__(self, o): return Value(self.data**o, (self,), (o * self.data**(o-1),))\n`;
+            code += `    def exp(self): return Value(math.exp(self.data), (self,), (math.exp(self.data),))\n`;
+            code += `    def log(self): return Value(math.log(self.data), (self,), (1/self.data,))\n`;
+            code += `    def __neg__(self): return self * -1\n`;
+            if (hasRelu) code += `    def relu(self): return Value(max(0, self.data), (self,), (float(self.data > 0),))\n`;
+            code += `    def backward(self):\n`;
+            code += `        topo, visited = [], set()\n`;
+            code += `        def build(v):\n`;
+            code += `            if v not in visited:\n`;
+            code += `                visited.add(v)\n`;
+            code += `                for c in v._children: build(c)\n`;
+            code += `                topo.append(v)\n`;
+            code += `        build(self)\n`;
+            code += `        self.grad = 1\n`;
+            code += `        for v in reversed(topo):\n`;
+            code += `            for c, lg in zip(v._children, v._local_grads): c.grad += lg * v.grad\n\n`;
+
+            code += `# --- 2. YARDIMCI FONKSİYONLAR ---\n`;
+            code += `def rmsnorm(x):\n`;
+            code += `    ms = sum(xi * xi for xi in x) / len(x)\n`;
+            code += `    scale = (ms + 1e-5) ** -0.5\n`;
+            code += `    return [xi * scale for xi in x]\n\n`;
+            
+            code += `def linear(x, w):\n`;
+            code += `    return [sum(wi * xi for wi, xi in zip(wo, x)) for wo in w]\n\n`;
+            
+            code += `def softmax(logits):\n`;
+            code += `    max_val = max(val.data for val in logits)\n`;
+            code += `    exps = [(val - max_val).exp() for val in logits]\n`;
+            code += `    total = sum(exps)\n`;
+            code += `    return [e / total for e in exps]\n\n`;
+
+            if (hasSwiglu) {
+                code += `def swiglu_mlp(x, w_gate, w_up, w_down):\n`;
+                code += `    h_gate = linear(x, w_gate)\n`;
+                code += `    h_up = linear(x, w_up)\n`;
+                code += `    h_act = []\n`;
+                code += `    for i in range(len(h_gate)):\n`;
+                code += `        swish = h_gate[i] * (1 + (-h_gate[i]).exp())**-1\n`;
+                code += `        h_act.append(swish * h_up[i])\n`;
+                code += `    return linear(h_act, w_down)\n\n`;
+            }
+            
+            if (hasRelu) {
+                code += `def relu_mlp(x, w1, w2):\n`;
+                code += `    h = linear(x, w1)\n`;
+                code += `    h_act = [xi.relu() for xi in h]\n`;
+                code += `    return linear(h_act, w2)\n\n`;
+            }
+            
+            if (hasAttention) {
+                code += `def multi_head_attention(x, wq, wk, wv, wo, n_head=4):\n`;
+                code += `    n_embd = len(x)\n`;
+                code += `    head_dim = n_embd // n_head\n`;
+                code += `    q = linear(x, wq)\n`;
+                code += `    k = linear(x, wk)\n`;
+                code += `    v = linear(x, wv)\n`;
+                code += `    x_attn = []\n`;
+                code += `    for h in range(n_head):\n`;
+                code += `        hs = h * head_dim\n`;
+                code += `        q_h = q[hs:hs+head_dim]\n`;
+                code += `        k_h = k[hs:hs+head_dim]\n`;
+                code += `        v_h = v[hs:hs+head_dim]\n`;
+                code += `        attn_logit = sum(q_h[j] * k_h[j] for j in range(head_dim)) / (head_dim ** 0.5)\n`;
+                code += `        # Demo için basitleştirilmiş ağırlık (tek token)\n`;
+                code += `        head_out = [v_h[j] for j in range(head_dim)] \n`;
+                code += `        x_attn.extend(head_out)\n`;
+                code += `    return linear(x_attn, wo)\n\n`;
+            }
+
+            code += `# --- 3. MODEL PARAMETRELERİ ---\n`;
+            code += `n_embd = 16\nvocab_size = 65\n`;
+            code += `matrix = lambda nout, nin, std=0.08: [[Value(random.gauss(0, std)) for _ in range(nin)] for _ in range(nout)]\n`;
+            code += `state_dict = {\n`;
+            code += `    'wte': matrix(vocab_size, n_embd),\n`;
+            code += `    'wpe': matrix(16, n_embd),\n`;
+            
+            if (hasAttention) {
+                code += `    'attn_wq': matrix(n_embd, n_embd),\n`;
+                code += `    'attn_wk': matrix(n_embd, n_embd),\n`;
+                code += `    'attn_wv': matrix(n_embd, n_embd),\n`;
+                code += `    'attn_wo': matrix(n_embd, n_embd),\n`;
+            }
+            if (hasSwiglu) {
+                code += `    'mlp_wg': matrix(4 * n_embd, n_embd),\n`;
+                code += `    'mlp_wu': matrix(4 * n_embd, n_embd),\n`;
+                code += `    'mlp_wd': matrix(n_embd, 4 * n_embd),\n`;
+            }
+            if (hasRelu) {
+                code += `    'mlp_w1': matrix(4 * n_embd, n_embd),\n`;
+                code += `    'mlp_w2': matrix(n_embd, 4 * n_embd),\n`;
+            }
+            code += `    'lm_head': matrix(vocab_size, n_embd)\n`;
+            code += `}\n`;
+            code += `params = [p for mat in state_dict.values() for row in mat for p in row]\n\n`;
+
+            code += `# --- 4. FORWARD PASS (MİMARİ) ---\n`;
+            code += `def forward(token_id, pos_id):\n`;
+            code += `    x = [t + p for t, p in zip(state_dict['wte'][token_id], state_dict['wpe'][pos_id])]\n`;
+            
+            let varName = 'x';
+            for (let i = 0; i < sortedNodes.length; i++) {
+                const node = sortedNodes[i];
+                const nextVar = `x${i}`;
+                if (node.type === 'rmsnorm') {
+                    code += `    ${nextVar} = rmsnorm(${varName})\n`;
+                } else if (node.type === 'attention') {
+                    code += `    ${nextVar} = multi_head_attention(${varName}, state_dict['attn_wq'], state_dict['attn_wk'], state_dict['attn_wv'], state_dict['attn_wo'])\n`;
+                } else if (node.type === 'swiglu') {
+                    code += `    ${nextVar} = swiglu_mlp(${varName}, state_dict['mlp_wg'], state_dict['mlp_wu'], state_dict['mlp_wd'])\n`;
+                } else if (node.type === 'relu') {
+                    code += `    ${nextVar} = relu_mlp(${varName}, state_dict['mlp_w1'], state_dict['mlp_w2'])\n`;
+                } else if (node.type === 'linear') {
+                    code += `    ${nextVar} = linear(${varName}, state_dict['lm_head'])\n`;
+                } else if (node.type === 'output') {
+                    code += `    ${nextVar} = linear(${varName}, state_dict['lm_head'])\n`;
+                } else {
+                    code += `    ${nextVar} = ${varName}\n`;
+                }
+                varName = nextVar;
+            }
+            code += `    return ${varName}\n\n`;
+
+            code += `# --- 5. VERİ VE EĞİTİM ---\n`;
+            code += `if not os.path.exists('input.txt'):\n`;
+            code += `    with open('input.txt', 'w') as f: f.write("hello world\\ntest llm\\nai model\\npython code\\n")\n`;
+            code += `docs = [line.strip() for line in open('input.txt') if line.strip()]\n`;
+            code += `uchars = sorted(set(''.join(docs)))\n`;
+            code += `# Eğer vocab boşsa varsayılan kullan\n`;
+            code += `if not uchars: uchars = ['a','e','i','o','u','h','l','m','p','t','w','y']\n`;
+            code += `BOS = len(uchars)\n`;
+            code += `vocab_size_check = len(uchars) + 1\n`;
+            code += `if vocab_size_check != vocab_size: vocab_size = vocab_size_check\n`;
+            code += `print(f"Vocab boyutu: {vocab_size}, Parametre: {len(params)}")\n\n`;
+            
+            code += `# Adam Optimizer\n`;
+            code += `m, v_opt = [0.0]*len(params), [0.0]*len(params)\n`;
+            code += `print("\\n--- Eğitim Başlıyor ---")\n`;
+            code += `for step in range(30): # Demo için 30 adım\n`;
+            code += `    doc = docs[step % len(docs)]\n`;
+            code += `    tokens = [BOS] + [uchars.index(ch) for ch in doc if ch in uchars] + [BOS]\n`;
+            code += `    if len(tokens) < 2: continue\n`;
+            code += `    losses = []\n`;
+            code += `    for pos_id in range(min(15, len(tokens)-1)):\n`;
+            code += `        logits = forward(tokens[pos_id], pos_id)\n`;
+            code += `        probs = softmax(logits)\n`;
+            code += `        target = tokens[pos_id+1] if tokens[pos_id+1] < len(probs) else 0\n`;
+            code += `        loss_t = -probs[target].log()\n`;
+            code += `        losses.append(loss_t)\n`;
+            code += `    loss = sum(losses) / len(losses)\n`;
+            code += `    loss.backward()\n`;
+            code += `    lr = 0.01 * (1 - step/30)\n`;
+            code += `    for i, p in enumerate(params):\n`;
+            code += `        m[i] = 0.9 * m[i] + 0.1 * p.grad\n`;
+            code += `        v_opt[i] = 0.99 * v_opt[i] + 0.01 * p.grad**2\n`;
+            code += `        p.data -= lr * (m[i] / (v_opt[i]**0.5 + 1e-8))\n`;
+            code += `        p.grad = 0\n`;
+            code += `    print(f"Adım {step+1:2d} | Loss: {loss.data:.4f}")\n\n`;
+
+            code += `# --- 6. ÇIKARIM (Inference) ---\n`;
+            code += `print("\\n--- Üretilen Metin ---")\n`;
+            code += `token_id = BOS\n`;
+            code += `sample = []\n`;
+            code += `for pos_id in range(15):\n`;
+            code += `    logits = forward(token_id, pos_id)\n`;
+            code += `    probs = softmax([l * 2.0 for l in logits]) # temperature=0.5\n`;
+            code += `    token_id = random.choices(range(len(probs)), weights=[p.data for p in probs])[0]\n`;
+            code += `    if token_id == BOS: break\n`;
+            code += `    sample.append(uchars[token_id])\n`;
+            code += `print("Sonuç:", "".join(sample))\n`;
+
+            codeOutput.textContent = code;
+            codePanel.style.display = 'flex';
+        }
+
+        async function runInBrowser() {
+            const code = codeOutput.textContent;
+            if (!code) { alert("Önce 'Python Kodu Üret' butonuna basın."); return; }
+            
+            consolePanel.style.display = 'flex';
+            consoleOutput.textContent = "Pyodide yükleniyor... (İlk yükleme ~30MB, lütfen bekleyin)\n";
+            btnRun.disabled = true;
+            btnRun.textContent = "Yükleniyor...";
+            
+            try {
+                if (!window.pyodide) {
+                    window.pyodide = await loadPyodide();
+                }
+                consoleOutput.textContent += "Pyodide hazır. Python kodu çalıştırılıyor...\n---\n";
+                
+                await window.pyodide.runPythonAsync(`
+import sys
+import js
+
+class JSOut:
+    def write(self, text):
+        if text.strip():
+            js.consoleOutputAppend(text)
+    def flush(self): pass
+
+class JSError:
+    def write(self, text):
+        if text.strip():
+            js.consoleOutputAppend("HATA: " + text)
+    def flush(self): pass
+
+sys.stdout = JSOut()
+sys.stderr = JSError()
+`);
+                await window.pyodide.runPythonAsync(code);
+                consoleOutput.textContent += "\n---\nÇalıştırma tamamlandı.";
+            } catch (err) {
+                consoleOutput.textContent += "\nHATA: " + err.message;
+            } finally {
+                btnRun.disabled = false;
+                btnRun.textContent = "▶ Tarayıcıda Çalıştır";
+            }
+        }
+    </script>
+</body>
+</html>
