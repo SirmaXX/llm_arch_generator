@@ -17,14 +17,6 @@ COMPONENT_META = {
             "inputs": 1,
             "outputs": 1,
             "params": []
-        },
-        {
-            "id": "batchnorm",
-            "label": "BatchNorm",
-            "description": "Toplu (Batch) Normalizasyonu. Mini-batch ortalamasi ve varyansi ile normalize eder. CNN'lerde yaygindir.",
-            "inputs": 1,
-            "outputs": 1,
-            "params": []
         }
     ]
 }
@@ -36,12 +28,6 @@ def rmsnorm(x):
 
 def layernorm(x):
     mean = sum(x) / len(x)
-    var = sum((xi - mean) ** 2 for xi in x) / len(x)
-    scale = (var + 1e-5) ** -0.5
-    return [(xi - mean) * scale for xi in x]
-
-def batchnorm(x, running_mean=None, running_var=None):
-    mean = sum(xi.data for xi in x) / len(x)
     var = sum((xi - mean) ** 2 for xi in x) / len(x)
     scale = (var + 1e-5) ** -0.5
     return [(xi - mean) * scale for xi in x]

@@ -1,44 +1,98 @@
 <!DOCTYPE html>
 <html lang="tr">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LLM Mimari Olusturucu</title>
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jerosoler/Drawflow/dist/drawflow.min.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css"
-          integrity="sha384-6PRNB60loRkq5oYgj0ETV33K0YsTUlab8qtfTGXhRgW5Nz1IpzS2zwj6UmlJEnyV" crossorigin="anonymous">
+    <link rel="stylesheet"
+        href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css"
+        integrity="sha384-6PRNB60loRkq5oYgj0ETV33K0YsTUlab8qtfTGXhRgW5Nz1IpzS2zwj6UmlJEnyV" crossorigin="anonymous">
     <link rel="stylesheet" href="css/style.css">
 </head>
+
 <body>
     <div id="sidebar">
         <h3>Hazir Mimariler</h3>
         <select id="preset-select" onchange="loadPreset(this.value)">
             <option value="">-- Ornek Secin --</option>
-            <option value="gpt2_relu">GPT-2 (ReLU)</option>
-            <option value="modern_swiglu">Modern LLM (SwiGLU)</option>
-            <option value="deep_linear">Derin Dogrusal</option>
-            <option value="llama3_gqa">Llama-3 (GQA + BPE)</option>
-            <option value="bert_wordpiece">BERT (WordPiece)</option>
-            <option value="unigram_demo">Unigram Demo</option>
+            <optgroup label="Temel mimariler">
+                <option value="modern_swiglu">Modern LLM (SwiGLU)</option>
+                <option value="gpt2">GPT-2 (tekil node'lar + residual)</option>
+                <option value="llama3_gqa">Llama-3 (GQA + RoPE + Tiktoken)</option>
+                <option value="mistral_gqa">Mistral (GQA + SentencePiece)</option>
+                <option value="palm_parallel">PaLM (Paralel residual + MQA)</option>
+                <option value="bloom_alibi">BLOOM (ALiBi)</option>
+                <option value="t5_unigram">T5 tarzi decoder (Unigram + goreceli bias)</option>
+                <option value="bert_encoder">BERT (maskeli dil modeli)</option>
+                <option value="deep_linear">Derin Dogrusal (attention yok)</option>
+            </optgroup>
+            <optgroup label="Guncel acik modeller (kucuk olcekli)">
+                <option value="hy_mt15">HY-MT1.5 (GQA + QK-Norm + NTK RoPE)</option>
+                <option value="qwen3">Qwen3 (GQA + QK-Norm)</option>
+                <option value="gpt_oss">gpt-oss (MoE + Kayan Pencere)</option>
+                <option value="smollm3">SmolLM3 (GQA + NoPE)</option>
+                <option value="deepseek_v3">DeepSeek-V3 (MLA + MoE)</option>
+            </optgroup>
+            <optgroup label="Looped Transformer">
+                <option value="ouro_looped">Ouro (4 tur + cikis kapisi)</option>
+                <option value="huginn_looped">Huginn (giris + dongu + cikis)</option>
+            </optgroup>
         </select>
 
         <h3>Model Yapilandirmasi</h3>
         <div class="config-grid">
             <label>n_embd <input type="number" id="cfg-n-embd" value="16" min="4" max="128" step="4"></label>
-            <label>vocab_size <input type="number" id="cfg-vocab" value="65" min="10" max="5000"></label>
+            <label title="Istatistikler icin. Gercek deger tokenizer'dan gelir ve kod calisinca buraya yazilir.">vocab_size (tahmin) <input type="number" id="cfg-vocab" value="65" min="10" max="50000"></label>
             <label>n_layer <input type="number" id="cfg-n-layer" value="1" min="1" max="12"></label>
             <label>block_size <input type="number" id="cfg-block" value="16" min="4" max="128"></label>
             <label>n_head <input type="number" id="cfg-n-head" value="4" min="1" max="16"></label>
             <label>n_kv_groups <input type="number" id="cfg-n-kv-groups" value="2" min="1" max="8"></label>
-            <label>learning_rate <input type="number" id="cfg-lr" value="0.01" min="0.001" max="0.1" step="0.001"></label>
+            <label>learning_rate <input type="number" id="cfg-lr" value="0.01" min="0.001" max="0.1"
+                    step="0.001"></label>
             <label>train_steps <input type="number" id="cfg-steps" value="30" min="5" max="200"></label>
+            <label>warmup_steps <input type="number" id="cfg-warmup-steps" value="5" min="0" max="100" step="1"></label>
+            <label>optimizer
+                <select id="cfg-optimizer">
+                    <option value="adam">Adam</option>
+                    <option value="adamw">AdamW</option>
+                    <option value="sgd">SGD</option>
+                    <option value="rmsprop">RMSprop</option>
+                </select>
+            </label>
+            <label>lr_schedule
+                <select id="cfg-lr-schedule">
+                    <option value="linear">Linear Decay</option>
+                    <option value="constant">Constant</option>
+                    <option value="cosine">Cosine Decay</option>
+                    <option value="warmup_cosine">Warmup Cosine</option>
+                    <option value="step_decay">Step Decay</option>
+                </select>
+            </label>
+        </div>
+
+        <div class="bert-config" id="bert-config" style="display:none">
+            <h3>BERT Konfigurasyonu</h3>
+            <div class="config-grid">
+                <label>type_vocab_size <input type="number" id="cfg-type-vocab" value="2" min="1" max="10"></label>
+                <label>hidden_dropout_prob <input type="number" id="cfg-hidden-dropout" value="0.1" min="0" max="0.5"
+                        step="0.05"></label>
+                <label>attention_probs_dropout_prob <input type="number" id="cfg-attn-dropout" value="0.1" min="0"
+                        max="0.5" step="0.05"></label>
+                <label>initializer_range <input type="number" id="cfg-init-range" value="0.02" min="0.001" max="0.1"
+                        step="0.001"></label>
+                <label>layer_norm_eps <input type="number" id="cfg-ln-eps" value="1e-12" min="1e-14" max="1e-5"
+                        step="any"></label>
+            </div>
         </div>
 
         <h3>Model Istatistikleri</h3>
         <div id="model-stats">
             <div class="stat-row"><span>Parametre</span><span id="stat-params">-</span></div>
             <div class="stat-row"><span>Boyut (FP32)</span><span id="stat-size">-</span></div>
-            <div class="stat-row"><span>FLOPs/adim</span><span id="stat-flops">-</span></div>
+            <div class="stat-row"><span>FLOPs/token</span><span id="stat-flops">-</span></div>
         </div>
 
         <div id="validation-msg"></div>
@@ -62,7 +116,7 @@
         </div>
 
         <div id="dynamic-components"></div>
-        
+
         <div class="btn-group">
             <button class="action-btn" onclick="generateCode()">Python Kodu Uret</button>
             <button class="action-btn secondary" onclick="generatePyTorchCode()">PyTorch Kodu Uret</button>
@@ -70,20 +124,21 @@
             <button class="action-btn secondary" onclick="showOnboarding()">Nasil Kullanilir?</button>
         </div>
     </div>
-    
+
     <div id="drawflow-container">
         <div id="drawflow"></div>
-        <div class="drawflow-help">Surukle birak | Delete: sil | Tekerlek: zoom | Tikla: param duzenle | Otomatik baglanti</div>
+        <div class="drawflow-help">Surukle birak | Delete: sil | Tekerlek: zoom | Tikla: param duzenle | Otomatik
+            baglanti</div>
     </div>
-    
+
     <div id="code-panel">
         <div class="panel-header">
             <span id="code-panel-title">Uretilen Python Kodu</span>
             <div class="panel-actions">
                 <button class="btn-copy" id="btn-copy" onclick="copyCode()">Kopyala</button>
+                <button class="btn-download" id="btn-download" onclick="downloadPyScript()">Indir .py</button>
                 <button class="btn-local" id="btn-local" onclick="runOnServer()">Sunucuda Calistir</button>
                 <button class="btn-run" id="btn-run" onclick="runInBrowser()">Tarayicida Calistir</button>
-                <button class="btn-stop" id="btn-stop" onclick="stopServer()" style="display:none">Durdur</button>
                 <button class="btn-close" onclick="closeCodePanel()">Kapat</button>
             </div>
         </div>
@@ -93,7 +148,11 @@
     <div id="console-panel">
         <div class="panel-header">
             <span>Cikti Konsolu</span>
-            <button class="btn-close" onclick="closeConsole()">Kapat</button>
+            <div class="panel-actions">
+                <button class="btn-run" id="btn-generate" onclick="openInference()" disabled>Metin Uret</button>
+                <button class="btn-stop" id="btn-stop" onclick="stopRun()" style="display:none">Durdur</button>
+                <button class="btn-close" onclick="closeConsole()">Kapat</button>
+            </div>
         </div>
         <pre id="console-output"></pre>
     </div>
@@ -101,7 +160,8 @@
     <div id="loss-chart-panel">
         <div class="chart-header">
             <span>Loss Grafigi</span>
-            <button class="btn-close" onclick="document.getElementById('loss-chart-panel').style.display='none'">Kapat</button>
+            <button class="btn-close"
+                onclick="document.getElementById('loss-chart-panel').style.display='none'">Kapat</button>
         </div>
         <canvas id="loss-chart"></canvas>
     </div>
@@ -112,9 +172,10 @@
             <button class="btn-close" onclick="closeInference()">Kapat</button>
         </div>
         <div class="inference-content">
-            <label>Prompt: <input type="text" id="inf-prompt" placeholder="BOS ile baslatir..." value=""></label>
+            <label>Prompt: <input type="text" id="inf-prompt" placeholder="Bos: bastan uretir. BERT: doldurulacak yere _ yazin" value=""></label>
             <div class="inference-controls">
-                <label>Temp: <input type="range" id="inf-temp" min="0.1" max="2.0" step="0.1" value="0.8"><span id="inf-temp-val">0.8</span></label>
+                <label>Temp: <input type="range" id="inf-temp" min="0.1" max="2.0" step="0.1" value="0.8"><span
+                        id="inf-temp-val">0.8</span></label>
                 <label>Token: <input type="number" id="inf-max" value="30" min="1" max="200"></label>
             </div>
             <button class="action-btn" onclick="runInference()">Uret</button>
@@ -145,10 +206,12 @@
             <div class="step">1. Soldan Tokenizer + Embedding + Transformer Block + LM Head surukle</div>
             <div class="step">2. Yesil cizgiler otomatik baglanir, elle de ekleyebilirsin</div>
             <div class="step">3. Transformer Block = Norm→Attn→+→Norm→MLP→+ (otomatik residual)</div>
-            <div class="step">4. Block'a CIFT TIKLA -> tum parametreleri tek panelde duzenle (Norm/Attn/MLP/n_head). Tek tikla da degisir.</div>
-            <div class="step">5. n_layer ile kac katman tekrar edecegini ayarla</div>
+            <div class="step">4. Block'a CIFT TIKLA -> tum parametreleri tek panelde duzenle (Norm/Attn/MLP/n_head). Tek
+                tikla da degisir.</div>
+            <div class="step">5. n_layer ile kac katman tekrar edecegini ayarla. loop_count ile ayni katmanlari birden cok tur
+                calistir (Looped Transformer)</div>
             <div class="step">6. "Python Kodu Uret" veya "PyTorch Kodu Uret"</div>
-            <div class="step">7. Calistir, loss grafigini izle, metin uret!</div>
+            <div class="step">7. Calistir, loss grafigini izle, "Metin Uret" ile egittigin modeli dene!</div>
             <button onclick="hideOnboarding()">Basla!</button>
         </div>
     </div>
@@ -156,14 +219,24 @@
     <script src="https://cdn.jsdelivr.net/gh/jerosoler/Drawflow/dist/drawflow.min.js"></script>
     <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"
-            integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+        integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp"
+        crossorigin="anonymous"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/python.min.js"
-            integrity="sha384-FWJTgPmIGm1+zpNhubuHRC/ulS1UK7hAZ7qiUUmKD8yGfPcn5ZXYBd2qRgi6L8Tu" crossorigin="anonymous"></script>
+        integrity="sha384-FWJTgPmIGm1+zpNhubuHRC/ulS1UK7hAZ7qiUUmKD8yGfPcn5ZXYBd2qRgi6L8Tu"
+        crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"
-            integrity="sha384-e6nUZLBkQ86NJ6TVVKAeSaK8jWa3NhkYWZFomE39AvDbQWeie9PlQqM3pmYW5d1g" crossorigin="anonymous"></script>
+        integrity="sha384-e6nUZLBkQ86NJ6TVVKAeSaK8jWa3NhkYWZFomE39AvDbQWeie9PlQqM3pmYW5d1g"
+        crossorigin="anonymous"></script>
     <script src="js/components_registry.js"></script>
+    <script src="js/tokenizer_sources.js"></script>
     <script src="js/components.js"></script>
-    <script src="js/app.js"></script>
+    <script src="js/arch_spec.js"></script>
+    <script src="js/canvas_model.js"></script>
+    <script src="js/codegen_model.js"></script>
+    <script src="js/codegen_pytorch.js"></script>
     <script src="js/codegen.js"></script>
+    <script src="js/runner.js"></script>
+    <script src="js/app.js"></script>
 </body>
+
 </html>

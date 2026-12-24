@@ -25,6 +25,14 @@ COMPONENT_META = {
             "inputs": 1,
             "outputs": 1,
             "params": ["n_head"]
+        },
+        {
+            "id": "multi_head_latent_attention",
+            "label": "Multi-Head Latent Attention (MLA)",
+            "description": "DeepSeek MLA: K ve V kucuk ortak bir latent vektorden uretilir; KV cache'te yalnizca latent saklanir.",
+            "inputs": 1,
+            "outputs": 1,
+            "params": ["n_head", "mla_latent_dim"]
         }
     ]
 }
@@ -81,6 +89,29 @@ def multi_query_attention(x, wq, wk, wv, wo, keys, values, li, n_head=4):
         head_out = [sum(attn_weights[t] * v_all[t][j] for t in range(len(v_all))) for j in range(head_dim)]
         x_attn.extend(head_out)
     return linear(x_attn, wo)
+
+
+def bidirectional_attention(x_list, wq, wk, wv, wo, n_head=4):
+    n_embd = len(x_list[0])
+    head_dim = n_embd // n_head
+    T = len(x_list)
+    q = [linear(x, wq) for x in x_list]
+    k = [linear(x, wk) for x in x_list]
+    v = [linear(x, wv) for x in x_list]
+    output = []
+    for t in range(T):
+        x_attn = []
+        for h in range(n_head):
+            hs = h * head_dim
+            q_h = q[t][hs:hs + head_dim]
+            k_h = [k[s][hs:hs + head_dim] for s in range(T)]
+            v_h = [v[s][hs:hs + head_dim] for s in range(T)]
+            attn_logits = [sum(q_h[j] * k_h[s][j] for j in range(head_dim)) / (head_dim ** 0.5) for s in range(T)]
+            attn_weights = softmax(attn_logits)
+            head_out = [sum(attn_weights[s] * v_h[s][j] for s in range(T)) for j in range(head_dim)]
+            x_attn.extend(head_out)
+        output.append(linear(x_attn, wo))
+    return output
 
 
 def grouped_query_attention(x, wq, wk, wv, wo, keys, values, li, n_head=8, n_kv_groups=2):

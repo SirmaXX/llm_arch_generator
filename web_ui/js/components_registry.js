@@ -12,7 +12,8 @@ const COMPONENT_REGISTRY = [
         "description": "Karakter seviyesi tokenizasyon. Her karakter bir token. Basit ama kucuk verilerde etkili.",
         "inputs": 0,
         "outputs": 1,
-        "params": []
+        "params": [],
+        "python_class": "CharTokenizer"
       },
       {
         "id": "bpe_tokenizer",
@@ -22,67 +23,63 @@ const COMPONENT_REGISTRY = [
         "outputs": 1,
         "params": [
           "merge_count"
-        ]
+        ],
+        "python_class": "BPETokenizer"
       },
       {
         "id": "wordpiece_tokenizer",
         "label": "WordPiece Tokenizer",
-        "description": "WordPiece: BERT tarzi alt-kelime tokenizasyon. Likelihood bazli merge secimi.",
+        "description": "BERT tarzi: kelime ici parcalar ## ile isaretlenir, en uzun eslesen parca secilir. Birlestirmeler olabilirlik puaniyla secilir.",
         "inputs": 0,
         "outputs": 1,
         "params": [
           "merge_count"
-        ]
+        ],
+        "python_class": "WordPieceTokenizer"
       },
       {
         "id": "unigram_tokenizer",
         "label": "Unigram Tokenizer",
-        "description": "Unigram: SentencePiece tarzi olasilik bazli tokenizasyon. En olasi parcalamayi secer.",
+        "description": "Her parcaya bir olasilik verir ve kelimenin en olasi bolunmesini (Viterbi) secer. T5, XLNet.",
         "inputs": 0,
         "outputs": 1,
         "params": [
           "vocab_size"
-        ]
+        ],
+        "python_class": "UnigramTokenizer"
       },
       {
         "id": "sentencepiece_tokenizer",
         "label": "SentencePiece Tokenizer",
-        "description": "SentencePiece: Google'in dilden bagimsiz alt-kelime tokenizeri. Unigram + BPE hibrit yaklasim.",
+        "description": "Boslugu da bir sembol (▁) sayar ve hedef sozluk boyutuna kadar BPE uygular. Llama-2, Mistral, Gemma.",
         "inputs": 0,
         "outputs": 1,
         "params": [
-          "vocab_size",
-          "merge_count"
-        ]
+          "vocab_size"
+        ],
+        "python_class": "SentencePieceTokenizer"
       },
       {
         "id": "tiktoken_tokenizer",
         "label": "Tiktoken Tokenizer",
-        "description": "OpenAI tiktoken tarzi byte-seviyesi BPE. GPT-4/o1 ile ayni prensipte, regex tabanli cozumleme.",
+        "description": "OpenAI tiktoken tarzi byte seviyesi BPE: ilk 256 token byte'lardir, bu yuzden her metin kodlanabilir. GPT-4, gpt-oss, Llama-3.",
         "inputs": 0,
         "outputs": 1,
         "params": [
           "merge_count"
-        ]
+        ],
+        "python_class": "TiktokenTokenizer"
       },
       {
         "id": "word_tokenizer",
         "label": "Word Tokenizer",
-        "description": "Basit bosluk/kelime bazli tokenizasyon. Her kelime bir token. Hizli ve belirgin.",
-        "inputs": 0,
-        "outputs": 1,
-        "params": []
-      },
-      {
-        "id": "minhash_tokenizer",
-        "label": "MinHash Tokenizer",
-        "description": "MinHash tabanli deneysel tokenizer. n-gram imzalari ile kelime dagarcigi olmadan tokenizasyon.",
+        "description": "Her kelime bir token. En sik kelimeler sozluge girer, digerleri <unk> olur.",
         "inputs": 0,
         "outputs": 1,
         "params": [
-          "n_gram",
-          "n_sigs"
-        ]
+          "vocab_size"
+        ],
+        "python_class": "WordTokenizer"
       }
     ]
   },
@@ -118,20 +115,25 @@ const COMPONENT_REGISTRY = [
         "description": "Rotary Position Embedding: Llama, Mistral, Gemma'da kullanilan rotasyon bazli pozisyon kodlamasi. Q ve K vektorlerini dondurur.",
         "inputs": 1,
         "outputs": 1,
+        "params": []
+      },
+      {
+        "id": "ntk_rope",
+        "label": "NTK-alpha RoPE",
+        "description": "RoPE tabanini alpha ile buyutur; ayni model daha uzun baglama genellenir. Hunyuan / HY-MT.",
+        "inputs": 1,
+        "outputs": 1,
         "params": [
-          "n_head",
-          "max_seq_len"
+          "rope_alpha"
         ]
       },
       {
         "id": "alibi",
         "label": "ALiBi Position Bias",
-        "description": "Attention with Linear Biases: Uzaklikla dogrusal olarak artan bias ekler. Uzun dizilerde sifir-shot genelleme saglar.",
+        "description": "Attention with Linear Biases: Uzaklikla dogrusal olarak artan bias ekler. Egitimdekinden uzun dizilere genellenir (BLOOM, MPT).",
         "inputs": 1,
         "outputs": 1,
-        "params": [
-          "n_head"
-        ]
+        "params": []
       },
       {
         "id": "relative_position_bias",
@@ -139,9 +141,7 @@ const COMPONENT_REGISTRY = [
         "description": "T5 tarzi goreceli pozisyon bias'i. Query-Key arasindaki mesafeye gore ogrenilebilir bias ekler.",
         "inputs": 1,
         "outputs": 1,
-        "params": [
-          "n_head"
-        ]
+        "params": []
       }
     ]
   },
@@ -152,7 +152,7 @@ const COMPONENT_REGISTRY = [
       {
         "id": "transformer_block",
         "label": "Transformer Block",
-        "description": "Kompozit: Norm->Attn->+->Norm->MLP->+. Residual otomatik. n_layer ile tekrar. No-code icin ideal.",
+        "description": "Kompozit: Norm->Attn->+->Norm->MLP->+. Residual otomatik. n_layer ile tekrar. loop_count > 1 ile Looped Transformer: ayni katmanlar birden cok tur calisir. Cift tikla: tum ayarlar.",
         "inputs": 1,
         "outputs": 1,
         "params": [
@@ -161,7 +161,37 @@ const COMPONENT_REGISTRY = [
           "mlp_type",
           "pos_type",
           "n_head",
-          "n_kv_groups"
+          "n_kv_groups",
+          "residual_type",
+          "norm_pos",
+          "qk_norm",
+          "rope_alpha",
+          "nope_interval",
+          "sliding_window",
+          "full_attn_interval",
+          "mla_latent_dim",
+          "n_experts",
+          "n_active_experts",
+          "n_shared_experts",
+          "tie_embeddings",
+          "loop_count",
+          "loop_prelude",
+          "loop_coda",
+          "loop_inject",
+          "loop_exit",
+          "exit_threshold"
+        ]
+      },
+      {
+        "id": "encoder_block",
+        "label": "Encoder Block (BERT)",
+        "description": "BERT tarzi maskeli dil modeli: cift yonlu attention ile tum tokenlar birbirini gorur, model gizlenen (_) tokenlari tahmin eder.",
+        "inputs": 1,
+        "outputs": 1,
+        "params": [
+          "norm_type",
+          "mlp_type",
+          "n_head"
         ]
       }
     ]
@@ -173,16 +203,8 @@ const COMPONENT_REGISTRY = [
       {
         "id": "residual_add",
         "label": "Residual Add",
-        "description": "Skip connection. Iki girisi eleman bazli toplar: x = a + b. Transformer'da x_residual + x_attn icin kullanilir.",
+        "description": "Skip connection. Iki girisi toplar: x = a + b. Birinci girise attention/MLP cikisini, ikinciye ondan onceki vektoru baglayin.",
         "inputs": 2,
-        "outputs": 1,
-        "params": []
-      },
-      {
-        "id": "parallel_residual",
-        "label": "Parallel Residual",
-        "description": "PaLM tarzi paralel residual: Attn ve MLP paralel calisir, sonra toplanir. x + attn(norm(x)) + mlp(norm(x)).",
-        "inputs": 1,
         "outputs": 1,
         "params": []
       }
@@ -204,14 +226,6 @@ const COMPONENT_REGISTRY = [
         "id": "layernorm",
         "label": "LayerNorm",
         "description": "Katman Normalizasyonu. Ortalama ve varyans bazlı normalizasyon, GPT-2 ve BERT'te kullanılır.",
-        "inputs": 1,
-        "outputs": 1,
-        "params": []
-      },
-      {
-        "id": "batchnorm",
-        "label": "BatchNorm",
-        "description": "Toplu (Batch) Normalizasyonu. Mini-batch ortalamasi ve varyansi ile normalize eder. CNN'lerde yaygindir.",
         "inputs": 1,
         "outputs": 1,
         "params": []
@@ -251,6 +265,17 @@ const COMPONENT_REGISTRY = [
         "outputs": 1,
         "params": [
           "n_head"
+        ]
+      },
+      {
+        "id": "multi_head_latent_attention",
+        "label": "Multi-Head Latent Attention (MLA)",
+        "description": "DeepSeek MLA: K ve V kucuk ortak bir latent vektorden uretilir; KV cache'te yalnizca latent saklanir.",
+        "inputs": 1,
+        "outputs": 1,
+        "params": [
+          "n_head",
+          "mla_latent_dim"
         ]
       }
     ]
@@ -302,10 +327,22 @@ const COMPONENT_REGISTRY = [
       {
         "id": "geglu",
         "label": "GEGLU MLP",
-        "description": "GELU-Gated Linear Unit: GELU aktivasyonu ile kapili dogrusal birim. PaLM ve T5'te kullanilir.",
+        "description": "GELU-Gated Linear Unit: GELU aktivasyonu ile kapili dogrusal birim. Gemma ve T5 v1.1'de kullanilir.",
         "inputs": 1,
         "outputs": 1,
         "params": []
+      },
+      {
+        "id": "moe",
+        "label": "Mixture of Experts (MoE)",
+        "description": "Router her token icin birkac uzman (SwiGLU) secer; yalnizca onlar calisir. gpt-oss, DeepSeek, Qwen-MoE.",
+        "inputs": 1,
+        "outputs": 1,
+        "params": [
+          "n_experts",
+          "n_active_experts",
+          "n_shared_experts"
+        ]
       }
     ]
   }
@@ -314,24 +351,55 @@ const COMPONENT_REGISTRY = [
 const CYCLE_PARAMS = {
   "norm_type": [
     "rmsnorm",
-    "layernorm",
-    "batchnorm"
+    "layernorm"
   ],
   "attn_type": [
     "attention",
     "grouped_query_attention",
-    "multi_query_attention"
+    "multi_query_attention",
+    "multi_head_latent_attention"
   ],
   "mlp_type": [
     "swiglu",
     "relu",
     "gelu",
     "glu",
-    "geglu"
+    "geglu",
+    "moe"
   ],
   "pos_type": [
+    "none",
     "rope",
+    "ntk_rope",
     "alibi",
     "relative_position_bias"
+  ],
+  "residual_type": [
+    "sequential",
+    "parallel"
+  ],
+  "norm_pos": [
+    "pre",
+    "post",
+    "sandwich",
+    "sandwich_residual"
+  ],
+  "qk_norm": [
+    "none",
+    "pre_rope",
+    "post_rope"
+  ],
+  "tie_embeddings": [
+    "off",
+    "on"
+  ],
+  "loop_inject": [
+    "none",
+    "add",
+    "concat"
+  ],
+  "loop_exit": [
+    "none",
+    "gate"
   ]
 };

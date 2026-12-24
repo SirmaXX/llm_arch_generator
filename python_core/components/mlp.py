@@ -45,10 +45,18 @@ COMPONENT_META = {
         {
             "id": "geglu",
             "label": "GEGLU MLP",
-            "description": "GELU-Gated Linear Unit: GELU aktivasyonu ile kapili dogrusal birim. PaLM ve T5'te kullanilir.",
+            "description": "GELU-Gated Linear Unit: GELU aktivasyonu ile kapili dogrusal birim. Gemma ve T5 v1.1'de kullanilir.",
             "inputs": 1,
             "outputs": 1,
             "params": []
+        },
+        {
+            "id": "moe",
+            "label": "Mixture of Experts (MoE)",
+            "description": "Router her token icin birkac uzman (SwiGLU) secer; yalnizca onlar calisir. gpt-oss, DeepSeek, Qwen-MoE.",
+            "inputs": 1,
+            "outputs": 1,
+            "params": ["n_experts", "n_active_experts", "n_shared_experts"]
         }
     ]
 }

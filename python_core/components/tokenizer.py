@@ -1,3 +1,12 @@
+"""Tokenizer'lar.
+
+Bu dosya tek kaynaktir: generate_manifest.py buradaki siniflarin kaynak kodunu
+web_ui/js/tokenizer_sources.js'e gomer ve uretilen Python/PyTorch kodu aynen bunlari kullanir.
+Sinif argumanlari node parametreleriyle ayni adi tasir.
+"""
+import math
+import re
+
 COMPONENT_META = {
     "category": "tokenizer",
     "category_label": "Tokenizer",
@@ -8,7 +17,8 @@ COMPONENT_META = {
             "description": "Karakter seviyesi tokenizasyon. Her karakter bir token. Basit ama kucuk verilerde etkili.",
             "inputs": 0,
             "outputs": 1,
-            "params": []
+            "params": [],
+            "python_class": "CharTokenizer"
         },
         {
             "id": "bpe_tokenizer",
@@ -16,448 +26,250 @@ COMPONENT_META = {
             "description": "Byte Pair Encoding. En sik karakter ciftlerini birlestirerek alt-kelime birimleri olusturur. GPT-2 tarzi.",
             "inputs": 0,
             "outputs": 1,
-            "params": ["merge_count"]
+            "params": ["merge_count"],
+            "python_class": "BPETokenizer"
         },
         {
             "id": "wordpiece_tokenizer",
             "label": "WordPiece Tokenizer",
-            "description": "WordPiece: BERT tarzi alt-kelime tokenizasyon. Likelihood bazli merge secimi.",
+            "description": "BERT tarzi: kelime ici parcalar ## ile isaretlenir, en uzun eslesen parca secilir. Birlestirmeler olabilirlik puaniyla secilir.",
             "inputs": 0,
             "outputs": 1,
-            "params": ["merge_count"]
+            "params": ["merge_count"],
+            "python_class": "WordPieceTokenizer"
         },
         {
             "id": "unigram_tokenizer",
             "label": "Unigram Tokenizer",
-            "description": "Unigram: SentencePiece tarzi olasilik bazli tokenizasyon. En olasi parcalamayi secer.",
+            "description": "Her parcaya bir olasilik verir ve kelimenin en olasi bolunmesini (Viterbi) secer. T5, XLNet.",
             "inputs": 0,
             "outputs": 1,
-            "params": ["vocab_size"]
+            "params": ["vocab_size"],
+            "python_class": "UnigramTokenizer"
         },
         {
             "id": "sentencepiece_tokenizer",
             "label": "SentencePiece Tokenizer",
-            "description": "SentencePiece: Google'in dilden bagimsiz alt-kelime tokenizeri. Unigram + BPE hibrit yaklasim.",
+            "description": "Boslugu da bir sembol (▁) sayar ve hedef sozluk boyutuna kadar BPE uygular. Llama-2, Mistral, Gemma.",
             "inputs": 0,
             "outputs": 1,
-            "params": ["vocab_size", "merge_count"]
+            "params": ["vocab_size"],
+            "python_class": "SentencePieceTokenizer"
         },
         {
             "id": "tiktoken_tokenizer",
             "label": "Tiktoken Tokenizer",
-            "description": "OpenAI tiktoken tarzi byte-seviyesi BPE. GPT-4/o1 ile ayni prensipte, regex tabanli cozumleme.",
+            "description": "OpenAI tiktoken tarzi byte seviyesi BPE: ilk 256 token byte'lardir, bu yuzden her metin kodlanabilir. GPT-4, gpt-oss, Llama-3.",
             "inputs": 0,
             "outputs": 1,
-            "params": ["merge_count"]
+            "params": ["merge_count"],
+            "python_class": "TiktokenTokenizer"
         },
         {
             "id": "word_tokenizer",
             "label": "Word Tokenizer",
-            "description": "Basit bosluk/kelime bazli tokenizasyon. Her kelime bir token. Hizli ve belirgin.",
+            "description": "Her kelime bir token. En sik kelimeler sozluge girer, digerleri <unk> olur.",
             "inputs": 0,
             "outputs": 1,
-            "params": []
-        },
-        {
-            "id": "minhash_tokenizer",
-            "label": "MinHash Tokenizer",
-            "description": "MinHash tabanli deneysel tokenizer. n-gram imzalari ile kelime dagarcigi olmadan tokenizasyon.",
-            "inputs": 0,
-            "outputs": 1,
-            "params": ["n_gram", "n_sigs"]
+            "params": ["vocab_size"],
+            "python_class": "WordTokenizer"
         }
     ]
 }
 
 
+def split_words(text):
+    # Bosluk, kendisinden sonraki kelimeye baglanir: 'a bc' -> ['a', ' bc']
+    return re.findall(r'\s*\S+|\s+', text)
+
+
+def count_items(items):
+    counts = {}
+    for item in items: counts[item] = counts.get(item, 0) + 1
+    return counts
+
+
+def merge_pair(parts, pair, merged):
+    out, i = [], 0
+    while i < len(parts):
+        if i + 1 < len(parts) and (parts[i], parts[i + 1]) == pair:
+            out.append(merged); i += 2
+        else:
+            out.append(parts[i]); i += 1
+    return out
+
+
+def train_merges(word_counts, num_merges, join, likelihood=False):
+    # En iyi komsu cifti num_merges kez birlestirir; yalnizca degisen kelimeler yeniden sayilir.
+    # likelihood: BPE'deki siklik yerine WordPiece puani, siklik(ab) / (siklik(a) * siklik(b))
+    words, counts = [list(w) for w in word_counts], list(word_counts.values())
+    pair_counts, unit_counts, where, merges = {}, {}, {}, {}
+    def update(i, sign):
+        for unit in words[i]: unit_counts[unit] = unit_counts.get(unit, 0) + sign * counts[i]
+        for pair in zip(words[i], words[i][1:]):
+            pair_counts[pair] = pair_counts.get(pair, 0) + sign * counts[i]
+            if sign > 0: where.setdefault(pair, set()).add(i)
+    for i in range(len(words)): update(i, 1)
+    min_count = max(2, sum(counts) // 500) if likelihood else 1  # nadir ciftler puani sisirmesin
+    def score(pair):
+        if not likelihood: return pair_counts[pair]
+        return pair_counts[pair] / (unit_counts[pair[0]] * unit_counts[pair[1]])
+    for step in range(num_merges):
+        candidates = [pair for pair, c in pair_counts.items() if c >= min_count]
+        if not candidates: break
+        best = max(candidates, key=score)
+        merges[best] = join(best, step)
+        for i in sorted(where[best]):
+            update(i, -1)
+            words[i] = merge_pair(words[i], best, merges[best])
+            update(i, 1)
+    return merges
+
+
+def apply_merges(parts, merges, ranks):
+    # Egitimdeki sirayla: once ogrenilen birlestirme once uygulanir
+    while len(parts) > 1:
+        pair = min(zip(parts, parts[1:]), key=lambda p: ranks.get(p, len(ranks)))
+        if pair not in merges: break
+        parts = merge_pair(parts, pair, merges[pair])
+    return parts
+
+
 class CharTokenizer:
     def __init__(self, docs):
         self.uchars = sorted(set(''.join(docs)))
-        self.BOS = len(self.uchars)
-        self.vocab_size = len(self.uchars) + 1
-
+        self.vocab = self.uchars
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
+        self.BOS = len(self.vocab)
+        self.vocab_size = len(self.vocab) + 1
     def encode(self, text):
-        return [self.uchars.index(ch) for ch in text if ch in self.uchars]
-
+        return [self.ids[ch] for ch in text if ch in self.ids]
     def decode(self, ids):
-        return ''.join(self.uchars[i] for i in ids if i < len(self.uchars))
+        return ''.join(self.vocab[i] for i in ids if i < len(self.vocab))
 
 
 class BPETokenizer:
     def __init__(self, docs, merge_count=100):
-        self.merge_count = merge_count
-        all_text = ''.join(docs)
-        self.uchars = sorted(set(all_text))
-        self.merges = {}
-        self.vocab = list(self.uchars)
-        self._train(all_text, merge_count)
+        words = count_items(w for doc in docs for w in split_words(doc))
+        self.uchars = sorted({ch for word in words for ch in word})
+        self.merges = train_merges(words, merge_count, lambda pair, step: pair[0] + pair[1])
+        self.ranks = {pair: i for i, pair in enumerate(self.merges)}
+        self.vocab = list(dict.fromkeys(self.uchars + list(self.merges.values())))
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
         self.BOS = len(self.vocab)
         self.vocab_size = len(self.vocab) + 1
-
-    def _get_pairs(self, tokens):
-        counts = {}
-        for i in range(len(tokens) - 1):
-            pair = (tokens[i], tokens[i + 1])
-            counts[pair] = counts.get(pair, 0) + 1
-        return counts
-
-    def _train(self, text, num_merges):
-        tokens = list(text)
-        for i in range(num_merges):
-            pairs = self._get_pairs(tokens)
-            if not pairs:
-                break
-            best = max(pairs, key=pairs.get)
-            new_token = best[0] + best[1]
-            self.merges[best] = new_token
-            if new_token not in self.vocab:
-                self.vocab.append(new_token)
-            new_tokens = []
-            j = 0
-            while j < len(tokens):
-                if j < len(tokens) - 1 and (tokens[j], tokens[j + 1]) == best:
-                    new_tokens.append(new_token)
-                    j += 2
-                else:
-                    new_tokens.append(tokens[j])
-                    j += 1
-            tokens = new_tokens
-
     def encode(self, text):
-        tokens = list(text)
-        while len(tokens) >= 2:
-            pairs = {}
-            for i in range(len(tokens) - 1):
-                pair = (tokens[i], tokens[i + 1])
-                if pair in self.merges:
-                    pairs[pair] = pairs.get(pair, 0) + 1
-            if not pairs:
-                break
-            merge_order = list(self.merges.keys())
-            best = min(pairs.keys(), key=lambda p: merge_order.index(p) if p in self.merges else float('inf'))
-            new_tokens = []
-            i = 0
-            while i < len(tokens):
-                if i < len(tokens) - 1 and (tokens[i], tokens[i + 1]) == best:
-                    new_tokens.append(self.merges[best])
-                    i += 2
-                else:
-                    new_tokens.append(tokens[i])
-                    i += 1
-            tokens = new_tokens
-        result = []
-        for t in tokens:
-            if t in self.vocab:
-                result.append(self.vocab.index(t))
-        return result
-
+        known = ''.join(ch for ch in text if ch in self.ids)
+        return [self.ids[t] for word in split_words(known) for t in apply_merges(list(word), self.merges, self.ranks)]
     def decode(self, ids):
         return ''.join(self.vocab[i] for i in ids if i < len(self.vocab))
 
 
 class WordPieceTokenizer:
     def __init__(self, docs, merge_count=100):
-        self.merge_count = merge_count
-        all_text = ''.join(docs)
-        self.uchars = sorted(set(all_text))
-        self.vocab = list(self.uchars)
-        self.merges = {}
-        self._train(docs, merge_count)
+        words = count_items(w for doc in docs for w in doc.split())
+        self.uchars = sorted({ch for word in words for ch in word})
+        pieces = {(word[0], *('##' + ch for ch in word[1:])): count for word, count in words.items()}
+        merges = train_merges(pieces, merge_count, lambda pair, step: pair[0] + pair[1][2:], likelihood=True)
+        self.vocab = list(dict.fromkeys(self.uchars + ['##' + ch for ch in self.uchars] + list(merges.values())))
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
         self.BOS = len(self.vocab)
         self.vocab_size = len(self.vocab) + 1
-        self.word_boundaries = set()
-
-    def _train(self, docs, num_merges):
-        words = []
-        for doc in docs:
-            for word in doc.split():
-                words.append(list(word))
-        for i in range(num_merges):
-            pair_counts = {}
-            for word in words:
-                for j in range(len(word) - 1):
-                    pair = (word[j], word[j + 1])
-                    pair_counts[pair] = pair_counts.get(pair, 0) + 1
-            if not pair_counts:
-                break
-            best = max(pair_counts, key=pair_counts.get)
-            new_token = best[0] + best[1]
-            self.merges[best] = new_token
-            if new_token not in self.vocab:
-                self.vocab.append(new_token)
-            for word in words:
-                new_word = []
-                j = 0
-                while j < len(word):
-                    if j < len(word) - 1 and (word[j], word[j + 1]) == best:
-                        new_word.append(new_token)
-                        j += 2
-                    else:
-                        new_word.append(word[j])
-                        j += 1
-                word[:] = new_word
-
     def encode(self, text):
         result = []
-        for word in text.split():
-            start_idx = len(result)
-            tokens = list(word)
-            changed = True
-            while changed:
-                changed = False
-                new_tokens = []
-                i = 0
-                while i < len(tokens):
-                    if i < len(tokens) - 1 and (tokens[i], tokens[i + 1]) in self.merges:
-                        new_tokens.append(self.merges[(tokens[i], tokens[i + 1])])
-                        i += 2
-                        changed = True
-                    else:
-                        new_tokens.append(tokens[i])
-                        i += 1
-                tokens = new_tokens
-            for t in tokens:
-                if t in self.vocab:
-                    result.append(self.vocab.index(t))
-            if result:
-                self.word_boundaries.add(len(result) - 1)
+        for word in ''.join(ch for ch in text if ch in self.ids or ch.isspace()).split():
+            start = 0
+            while start < len(word):  # en uzun eslesen parca
+                prefix = '##' if start > 0 else ''
+                end = next(e for e in range(len(word), start, -1) if prefix + word[start:e] in self.ids)
+                result.append(self.ids[prefix + word[start:end]])
+                start = end
         return result
-
     def decode(self, ids):
-        parts = []
-        current = []
-        for idx, i in enumerate(ids):
-            token = self.vocab[i] if i < len(self.vocab) else '?'
-            current.append(token)
-            if idx in self.word_boundaries:
-                parts.append(''.join(current))
-                current = []
-        if current:
-            parts.append(''.join(current))
-        return ' '.join(parts)
+        text = ''.join(t[2:] if t.startswith('##') and len(t) > 2 else ' ' + t for t in (self.vocab[i] for i in ids if i < len(self.vocab)))
+        return text.strip()
 
 
 class UnigramTokenizer:
-    def __init__(self, docs, target_vocab_size=200):
-        import math
-        all_text = ''.join(docs)
-        self.uchars = sorted(set(all_text))
-        self.vocab = list(self.uchars)
-        self.scores = {ch: -1.0 for ch in self.uchars}
-        pair_counts = {}
-        for i in range(len(all_text) - 1):
-            pair = all_text[i] + all_text[i + 1]
-            pair_counts[pair] = pair_counts.get(pair, 0) + 1
-        for pair, cnt in sorted(pair_counts.items(), key=lambda x: -x[1]):
-            if len(self.vocab) >= target_vocab_size:
-                break
-            if pair not in self.vocab:
-                self.vocab.append(pair)
-                self.scores[pair] = -math.log(cnt / len(all_text))
+    def __init__(self, docs, vocab_size=200, max_piece=6):
+        words = count_items(w for doc in docs for w in split_words(doc))
+        counts = {}
+        for word, count in words.items():
+            for i in range(len(word)):
+                for j in range(i + 1, min(len(word), i + max_piece) + 1):
+                    counts[word[i:j]] = counts.get(word[i:j], 0) + count
+        self.max_piece = max_piece
+        self.uchars = sorted(p for p in counts if len(p) == 1)
+        pieces = sorted((p for p in counts if len(p) > 1), key=lambda p: (-counts[p] * len(p), p))
+        self.vocab = self.uchars + pieces[:max(0, vocab_size - len(self.uchars))]
+        total = sum(counts[p] for p in self.vocab)
+        self.scores = {p: math.log(counts[p] / total) for p in self.vocab}
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
         self.BOS = len(self.vocab)
         self.vocab_size = len(self.vocab) + 1
-
     def encode(self, text):
-        result = []
-        i = 0
-        while i < len(text):
-            best_len = 1
-            best_id = -1
-            for l in range(min(8, len(text) - i), 0, -1):
-                sub = text[i:i + l]
-                if sub in self.vocab:
-                    best_len = l
-                    best_id = self.vocab.index(sub)
-                    break
-            if best_id >= 0:
-                result.append(best_id)
-            i += best_len
-        return result
-
+        text = ''.join(ch for ch in text if ch in self.ids)
+        # Viterbi: best[i] = text[:i] icin en yuksek toplam log-olasilik ve son parcanin baslangici
+        best = [(0.0, 0)]
+        for end in range(1, len(text) + 1):
+            starts = range(max(0, end - self.max_piece), end)
+            best.append(max((best[s][0] + self.scores[text[s:end]], s) for s in starts if text[s:end] in self.scores))
+        result, end = [], len(text)
+        while end > 0:
+            start = best[end][1]
+            result.append(self.ids[text[start:end]])
+            end = start
+        return result[::-1]
     def decode(self, ids):
-        return ''.join(self.vocab[i] if i < len(self.vocab) else '?' for i in ids)
+        return ''.join(self.vocab[i] for i in ids if i < len(self.vocab))
 
 
 class SentencePieceTokenizer:
-    def __init__(self, docs, vocab_size=200, merge_count=50):
-        import math
-        all_text = ''.join(docs)
-        self.uchars = sorted(set(all_text))
-        self.vocab = list(self.uchars)
-        self.scores = {ch: -1.0 for ch in self.uchars}
-        pair_counts = {}
-        for i in range(len(all_text) - 1):
-            pair = all_text[i] + all_text[i + 1]
-            pair_counts[pair] = pair_counts.get(pair, 0) + 1
-        for pair, cnt in sorted(pair_counts.items(), key=lambda x: -x[1]):
-            if len(self.vocab) >= vocab_size:
-                break
-            if pair not in self.vocab:
-                self.vocab.append(pair)
-                self.scores[pair] = -math.log(cnt / len(all_text))
-        tokens = list(all_text)
-        for _ in range(merge_count):
-            pairs = {}
-            for i in range(len(tokens) - 1):
-                p = tokens[i] + tokens[i + 1]
-                pairs[p] = pairs.get(p, 0) + 1
-            if not pairs:
-                break
-            best = max(pairs, key=pairs.get)
-            new_tokens, j = [], 0
-            while j < len(tokens):
-                if j < len(tokens) - 1 and tokens[j] + tokens[j + 1] == best:
-                    new_tokens.append(best)
-                    j += 2
-                else:
-                    new_tokens.append(tokens[j])
-                    j += 1
-            tokens = new_tokens
-            if best not in self.vocab:
-                self.vocab.append(best)
+    def __init__(self, docs, vocab_size=200):
+        words = count_items(w for doc in docs for w in self.split(doc))
+        self.uchars = sorted({ch for word in words for ch in word})
+        self.merges = train_merges(words, max(0, vocab_size - len(self.uchars)), lambda pair, step: pair[0] + pair[1])
+        self.ranks = {pair: i for i, pair in enumerate(self.merges)}
+        self.vocab = list(dict.fromkeys(self.uchars + list(self.merges.values())))
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
         self.BOS = len(self.vocab)
         self.vocab_size = len(self.vocab) + 1
-
+    def split(self, text):
+        # Metnin basina da bosluk eklenir; boylece kelime basta da ortada da ayni parcalara ayrilir
+        return [w.replace(' ', '▁') for w in split_words(' ' + text)]
     def encode(self, text):
-        result, i = [], 0
-        while i < len(text):
-            best_len, best_id = 1, -1
-            for l in range(min(12, len(text) - i), 0, -1):
-                sub = text[i:i + l]
-                if sub in self.vocab:
-                    best_len, best_id = l, self.vocab.index(sub)
-                    break
-            if best_id >= 0:
-                result.append(best_id)
-            i += best_len
-        return result
-
+        if not text: return []
+        return [self.ids[t] for word in self.split(text) for t in apply_merges([ch for ch in word if ch in self.ids], self.merges, self.ranks)]
     def decode(self, ids):
-        return ''.join(self.vocab[i] if i < len(self.vocab) else '?' for i in ids)
+        text = ''.join(self.vocab[i] for i in ids if i < len(self.vocab)).replace('▁', ' ')
+        return text[1:] if text.startswith(' ') else text
 
 
 class TiktokenTokenizer:
+    PATTERN = r"'(?:[sdmt]|ll|ve|re)| ?\w+| ?[^\s\w]+|\s+"
     def __init__(self, docs, merge_count=100):
-        all_text = ''.join(docs)
-        all_bytes = all_text.encode('utf-8')
-        unique_bytes = sorted(set(all_bytes))
-        self.byte_to_char = {b: chr(256 + i) for i, b in enumerate(unique_bytes)}
-        self.char_to_byte = {c: b for b, c in self.byte_to_char.items()}
-        byte_text = ''.join(self.byte_to_char[b] for b in all_bytes)
-        self.vocab = sorted(set(byte_text))
-        self.merges = {}
-        self.vocab_tokens = list(self.vocab)
-        self._train(byte_text, merge_count)
-        self.BOS = len(self.vocab_tokens)
-        self.vocab_size = len(self.vocab_tokens) + 1
-
-    def _train(self, text, num_merges):
-        tokens = list(text)
-        for _ in range(num_merges):
-            pairs = {}
-            for j in range(len(tokens) - 1):
-                p = tokens[j] + tokens[j + 1]
-                pairs[p] = pairs.get(p, 0) + 1
-            if not pairs:
-                break
-            best = max(pairs, key=pairs.get)
-            self.merges[best] = best
-            if best not in self.vocab_tokens:
-                self.vocab_tokens.append(best)
-            new_tokens, j = [], 0
-            while j < len(tokens):
-                if j < len(tokens) - 1 and tokens[j] + tokens[j + 1] == best:
-                    new_tokens.append(best)
-                    j += 2
-                else:
-                    new_tokens.append(tokens[j])
-                    j += 1
-            tokens = new_tokens
-
+        words = count_items(tuple(w.encode('utf-8')) for doc in docs for w in re.findall(self.PATTERN, doc))
+        self.merges = train_merges(words, merge_count, lambda pair, step: 256 + step)
+        self.ranks = {pair: i for i, pair in enumerate(self.merges)}
+        self.vocab = [bytes([i]) for i in range(256)]
+        for a, b in self.merges: self.vocab.append(self.vocab[a] + self.vocab[b])
+        self.BOS = len(self.vocab)
+        self.vocab_size = len(self.vocab) + 1
     def encode(self, text):
-        raw_bytes = text.encode('utf-8')
-        tokens = [self.byte_to_char.get(b, chr(256)) for b in raw_bytes]
-        while len(tokens) >= 2:
-            pairs = {}
-            for i in range(len(tokens) - 1):
-                p = tokens[i] + tokens[i + 1]
-                if p in self.merges:
-                    pairs[p] = pairs.get(p, 0) + 1
-            if not pairs:
-                break
-            merge_order = list(self.merges.keys())
-            best = min(pairs.keys(), key=lambda p: merge_order.index(p) if p in self.merges else float('inf'))
-            new_tokens, i = [], 0
-            while i < len(tokens):
-                if i < len(tokens) - 1 and tokens[i] + tokens[i + 1] == best:
-                    new_tokens.append(self.merges[best])
-                    i += 2
-                else:
-                    new_tokens.append(tokens[i])
-                    i += 1
-            tokens = new_tokens
-        result = []
-        for t in tokens:
-            if t in self.vocab_tokens:
-                result.append(self.vocab_tokens.index(t))
-        return result
-
+        return [t for w in re.findall(self.PATTERN, text) for t in apply_merges(list(w.encode('utf-8')), self.merges, self.ranks)]
     def decode(self, ids):
-        chars = []
-        for i in ids:
-            if i < len(self.vocab_tokens):
-                chars.append(self.vocab_tokens[i])
-        raw_bytes = []
-        for c in ''.join(chars):
-            if c in self.char_to_byte:
-                raw_bytes.append(self.char_to_byte[c])
-            else:
-                raw_bytes.append(32)
-        return bytes(raw_bytes).decode('utf-8', errors='replace')
+        return b''.join(self.vocab[i] for i in ids if i < len(self.vocab)).decode('utf-8', errors='replace')
 
 
 class WordTokenizer:
-    def __init__(self, docs):
-        all_words = []
-        for doc in docs:
-            all_words.extend(doc.lower().split())
-        self.vocab = sorted(set(all_words))
+    def __init__(self, docs, vocab_size=200):
+        counts = count_items(w for doc in docs for w in doc.split())
+        common = sorted(counts, key=lambda w: (-counts[w], w))[:max(0, vocab_size - 1)]
+        self.vocab = ['<unk>'] + common
+        self.ids = {t: i for i, t in enumerate(self.vocab)}
         self.BOS = len(self.vocab)
         self.vocab_size = len(self.vocab) + 1
-
     def encode(self, text):
-        tokens = text.lower().split()
-        return [self.vocab.index(w) for w in tokens if w in self.vocab]
-
+        return [self.ids.get(w, 0) for w in text.split()]
     def decode(self, ids):
-        return ' '.join(self.vocab[i] if i < len(self.vocab) else '?' for i in ids)
-
-
-class MinHashTokenizer:
-    def __init__(self, docs, n_gram=3, n_sigs=8):
-        self.n_gram = n_gram
-        self.n_sigs = n_sigs
-        all_ngrams = set()
-        for doc in docs:
-            for i in range(len(doc) - n_gram + 1):
-                all_ngrams.add(doc[i:i + n_gram])
-        self.ngram_list = sorted(all_ngrams)
-        self.BOS = n_sigs
-        self.vocab_size = n_sigs + 1
-
-    def _signature(self, text):
-        sigs = [0] * self.n_sigs
-        for i in range(len(text) - self.n_gram + 1):
-            ng = text[i:i + self.n_gram]
-            if ng in self.ngram_list:
-                h = hash(ng)
-                for k in range(self.n_sigs):
-                    sigs[k] = max(sigs[k], h ^ (k * 0x9E3779B97F4A7C15))
-        return [abs(s) % 1000 for s in sigs]
-
-    def encode(self, text):
-        sigs = self._signature(text)
-        return [s % self.vocab_size for s in sigs]
-
-    def decode(self, ids):
-        return '[minhash:' + '-'.join(str(i) for i in ids) + ']'
+        return ' '.join(self.vocab[i] for i in ids if i < len(self.vocab))

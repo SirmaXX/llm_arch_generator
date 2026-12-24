@@ -44,13 +44,16 @@ class Value:
         return Value(max(0.0, self.data), (self,), (float(self.data > 0),))
 
     def backward(self):
-        topo, visited = [], set()
-        def build(v):
-            if v not in visited:
-                visited.add(v)
-                for c in v._children: build(c)
+        # Yinelemeli (stack) siralama: derin ve dongulu modellerde ozyineleme siniri asilmaz
+        topo, visited, stack = [], set(), [(self, False)]
+        while stack:
+            v, children_done = stack.pop()
+            if children_done:
                 topo.append(v)
-        build(self)
+            elif v not in visited:
+                visited.add(v)
+                stack.append((v, True))
+                stack.extend((c, False) for c in v._children if c not in visited)
         self.grad = 1.0
         for v in reversed(topo):
             for c, lg in zip(v._children, v._local_grads): 

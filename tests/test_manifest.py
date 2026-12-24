@@ -20,6 +20,13 @@ class TestManifest(unittest.TestCase):
         with open(REGISTRY_JS, encoding="utf-8") as f:
             cls.src = f.read()
 
+    def test_generated_files_are_up_to_date(self):
+        sys.path.insert(0, os.path.join(ROOT, "python_core"))
+        import generate_manifest
+        for path, content in generate_manifest.build_files().items():
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), content, f"{path} eski: python3 python_core/generate_manifest.py calistirin")
+
     def test_registry_has_core_nodes(self):
         for node_id in [
             "char_tokenizer", "bpe_tokenizer", "wordpiece_tokenizer", "unigram_tokenizer",

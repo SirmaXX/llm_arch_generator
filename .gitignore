@@ -25,3 +25,5 @@ datasets/*.txt
 /tmp/
 llm_weights_*.json
 llm_arch_*.json
+.kilo
+

@@ -5,12 +5,41 @@ let redoStack = [];
 const MAX_UNDO = 30;
 let codeGenTimer = null;
 
-// Guvenli sayisal config okuma: element yoksa fallback kullan
-function cfgVal(id, fallback, isFloat) {
-    const el = document.getElementById(id);
-    if (!el) return fallback;
-    const v = isFloat ? parseFloat(el.value) : parseInt(el.value);
-    return isNaN(v) ? fallback : v;
+// Soldaki model ayarlari: config adi -> [element, varsayilan]. Okuma, kaydetme ve geri yukleme bunu kullanir.
+const CONFIG_FIELDS = {
+    n_embd: ['cfg-n-embd', 16], vocab_size: ['cfg-vocab', 65], n_layer: ['cfg-n-layer', 1], block_size: ['cfg-block', 16],
+    n_head: ['cfg-n-head', 4], n_kv_groups: ['cfg-n-kv-groups', 2], learning_rate: ['cfg-lr', 0.01], train_steps: ['cfg-steps', 30],
+    optimizer: ['cfg-optimizer', 'adam'], lr_schedule: ['cfg-lr-schedule', 'linear'], warmup_steps: ['cfg-warmup-steps', 5],
+    type_vocab_size: ['cfg-type-vocab', 2], hidden_dropout_prob: ['cfg-hidden-dropout', 0.1], attention_probs_dropout_prob: ['cfg-attn-dropout', 0.1],
+    initializer_range: ['cfg-init-range', 0.02], layer_norm_eps: ['cfg-ln-eps', 1e-12],
+};
+const FLOAT_FIELDS = ['learning_rate', 'hidden_dropout_prob', 'attention_probs_dropout_prob', 'initializer_range', 'layer_norm_eps'];
+
+function getModelConfig() {
+    const cfg = {};
+    Object.entries(CONFIG_FIELDS).forEach(([key, [id, fallback]]) => {
+        const raw = document.getElementById(id).value;
+        const value = typeof fallback === 'string' ? raw : FLOAT_FIELDS.includes(key) ? parseFloat(raw) : parseInt(raw);
+        cfg[key] = value === '' || Number.isNaN(value) ? fallback : value;
+    });
+    return cfg;
+}
+
+function applyModelConfig(saved) {
+    Object.entries(CONFIG_FIELDS).forEach(([key, [id]]) => { if (saved[key] !== undefined) document.getElementById(id).value = saved[key]; });
+}
+
+// n_head ve n_kv_groups node'larda saklanir: soldaki deger degisince tum node'lara yazilir
+function onConfigChange(e) {
+    const param = { 'cfg-n-head': 'n_head', 'cfg-n-kv-groups': 'n_kv_groups' }[e.target.id];
+    const nodes = editor.drawflow.drawflow.Home.data;
+    Object.keys(nodes).forEach(id => {
+        if (param && nodes[id].data[param] !== undefined) nodes[id].data[param] = getModelConfig()[param];
+        refreshNodeHtml(id, nodes[id]);
+    });
+    markOrphanNodes();
+    pushUndoState();
+    scheduleCodeGen();
 }
 
 window.addEventListener('load', () => {
@@ -19,14 +48,9 @@ window.addEventListener('load', () => {
     loadDatasets();
     initLossChart();
     updateModelStats();
+    Object.values(CONFIG_FIELDS).forEach(([id]) => document.getElementById(id).addEventListener('change', onConfigChange));
     if (!localStorage.getItem('llm_onboarding_seen')) showOnboarding();
-    const infTemp = document.getElementById('inf-temp');
-    if (infTemp) {
-        infTemp.addEventListener('input', e => {
-            const valEl = document.getElementById('inf-temp-val');
-            if (valEl) valEl.textContent = e.target.value;
-        });
-    }
+    document.getElementById('inf-temp').addEventListener('input', e => { document.getElementById('inf-temp-val').textContent = e.target.value; });
 });
 
 function buildDynamicSidebar() {
@@ -44,8 +68,8 @@ function buildDynamicSidebar() {
             item.dataset.desc = comp.description;
             item.dataset.inputs = comp.inputs;
             item.dataset.outputs = comp.outputs;
-            item.dataset.params = JSON.stringify(comp.params || []);
-            const paramHint = comp.params && comp.params.length > 0 ? ` (${comp.params.join(', ')})` : '';
+            const nParams = comp.params ? comp.params.length : 0;
+            const paramHint = nParams > 6 ? ` (${nParams} ayar)` : nParams > 0 ? ` (${comp.params.join(', ')})` : '';
             item.innerHTML = `<span>${comp.label}${paramHint}</span><span class="info-icon">i</span>`;
             container.appendChild(item);
         });
@@ -54,9 +78,8 @@ function buildDynamicSidebar() {
         item.addEventListener('dragstart', (e) => {
             e.dataTransfer.setData('type', item.dataset.type);
             e.dataTransfer.setData('label', item.querySelector('span').innerText);
-            e.dataTransfer.setData('inputs', item.dataset.inputs || 1);
-            e.dataTransfer.setData('outputs', item.dataset.outputs || 1);
-            e.dataTransfer.setData('params', item.dataset.params || '[]');
+            e.dataTransfer.setData('inputs', item.dataset.inputs);
+            e.dataTransfer.setData('outputs', item.dataset.outputs);
         });
     });
     document.addEventListener('mousemove', (e) => {
@@ -85,36 +108,19 @@ function initDrawflow() {
         e.preventDefault();
         const type = e.dataTransfer.getData('type');
         const label = e.dataTransfer.getData('label');
-        const inputs = parseInt(e.dataTransfer.getData('inputs')) || 1;
-        const outputs = parseInt(e.dataTransfer.getData('outputs')) || 1;
-        const paramsJson = e.dataTransfer.getData('params') || '[]';
+        const inputs = parseInt(e.dataTransfer.getData('inputs'));
+        const outputs = parseInt(e.dataTransfer.getData('outputs'));
         const rect = id.getBoundingClientRect();
         const x = (e.clientX - rect.left + editor.precanvas.scrollLeft) / editor.zoom;
         const y = (e.clientY - rect.top + editor.precanvas.scrollTop) / editor.zoom;
-        let nodeParams = {};
-        try {
-            const paramNames = JSON.parse(paramsJson);
-            paramNames.forEach(p => {
-                if (p === 'merge_count') nodeParams[p] = 100;
-                else if (p === 'vocab_size') nodeParams[p] = 200;
-                else if (p === 'n_head') nodeParams[p] = parseInt(document.getElementById('cfg-n-head').value) || 4;
-                else if (p === 'n_kv_groups') nodeParams[p] = parseInt(document.getElementById('cfg-n-kv-groups').value) || 2;
-                else if (p === 'norm_type') nodeParams[p] = 'rmsnorm';
-                else if (p === 'attn_type') nodeParams[p] = 'attention';
-                else if (p === 'mlp_type') nodeParams[p] = 'swiglu';
-                else if (p === 'pos_type') nodeParams[p] = 'none';
-                else if (p === 'n_gram') nodeParams[p] = 3;
-                else if (p === 'n_sigs') nodeParams[p] = 8;
-                else if (p === 'max_seq_len') nodeParams[p] = 128;
-            });
-        } catch(e) {}
-        const newId = addNodeToDrawflow(type, label, x, y, inputs, outputs, nodeParams);
+        const newId = addNodeToDrawflow(type, label, x, y, inputs, outputs, defaultNodeData(type));
         autoConnectNode(newId, x, y);
+        markOrphanNodes();
         pushUndoState();
         scheduleCodeGen();
     });
     document.addEventListener('keydown', (e) => {
-        if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+        if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
         if (e.key === 'Delete' || e.key === 'Backspace') {
             if (editor.node_selected) { editor.removeNodeId(`node-${editor.node_selected}`); pushUndoState(); scheduleCodeGen(); }
         }
@@ -138,7 +144,7 @@ function initDrawflow() {
         const nodeEl = e.target && e.target.closest ? e.target.closest('.drawflow-node') : null;
         if (!nodeEl) return;
         const nodeId = nodeEl.id.replace('node-', '');
-        const node = editor.drawflow.Home.data[nodeId];
+        const node = editor.drawflow.drawflow.Home.data[nodeId];
         if (node && node.data && Object.keys(node.data).length > 0) {
             openNodeEditor(nodeId, node);
         }
@@ -157,10 +163,11 @@ function openNodeEditor(nodeId, node) {
     titleEl.textContent = (comp ? comp.label : node.name) + ' - Parametreler';
     body.innerHTML = '';
 
-    const isGQAorMQA = () => {
-        const sel = document.querySelector('#node-editor-body [data-param="attn_type"]');
-        const val = sel ? sel.value : (node.data.attn_type || '');
-        return val === 'grouped_query_attention' || val === 'multi_query_attention';
+    // Secimlere bagli satirlari goster/gizle (orn. uzman sayilari yalnizca MoE'de)
+    const syncRows = () => {
+        const current = Object.assign({}, node.data);
+        body.querySelectorAll('[data-param]').forEach(el => { current[el.dataset.param] = el.tagName === 'SELECT' ? el.value : parseFloat(el.value); });
+        body.querySelectorAll('.ne-row').forEach(row => { row.style.display = node.name !== 'transformer_block' || isParamVisible(row.dataset.pname, current) ? '' : 'none'; });
     };
 
     params.forEach(p => {
@@ -169,6 +176,12 @@ function openNodeEditor(nodeId, node) {
         const label = document.createElement('label');
         label.textContent = p;
         row.appendChild(label);
+        if (PARAM_HINTS[p]) {
+            const hint = document.createElement('div');
+            hint.className = 'ne-hint';
+            hint.textContent = PARAM_HINTS[p];
+            row.appendChild(hint);
+        }
 
         if (CYCLE_PARAMS[p]) {
             const sel = document.createElement('select');
@@ -176,31 +189,25 @@ function openNodeEditor(nodeId, node) {
             CYCLE_PARAMS[p].forEach(v => {
                 const opt = document.createElement('option');
                 opt.value = v; opt.textContent = v;
-                if ((node.data[p] || CYCLE_PARAMS[p][0]) === v) opt.selected = true;
+                if ((node.data[p] || defaultParam(node.name, p, getModelConfig())) === v) opt.selected = true;
                 sel.appendChild(opt);
             });
-            if (p === 'attn_type') {
-                sel.addEventListener('change', () => {
-                    const kvRow = document.querySelector('#node-editor-body .ne-row[data-pname="n_kv_groups"]');
-                    if (kvRow) kvRow.style.display = (sel.value === 'grouped_query_attention' || sel.value === 'multi_query_attention') ? '' : 'none';
-                });
-            }
+            sel.addEventListener('change', syncRows);
             row.appendChild(sel);
         } else {
             const input = document.createElement('input');
             input.type = 'number';
             input.dataset.param = p;
-            input.value = node.data[p] !== undefined ? node.data[p] : (p === 'merge_count' ? 100 : p === 'vocab_size' ? 200 : p === 'n_head' ? 4 : p === 'n_kv_groups' ? 2 : 0);
+            input.value = node.data[p] !== undefined ? node.data[p] : defaultParam(node.name, p, getModelConfig());
+            if (p === 'exit_threshold') input.step = '0.05';
+            input.addEventListener('input', syncRows);
             row.appendChild(input);
         }
         row.dataset.pname = p;
         body.appendChild(row);
     });
 
-    // GQA/MQA degilse n_kv_groups satirini gizle
-    const kvRow = document.querySelector('#node-editor-body .ne-row[data-pname="n_kv_groups"]');
-    if (kvRow && (node.data.attn_type !== 'grouped_query_attention' && node.data.attn_type !== 'multi_query_attention')) kvRow.style.display = 'none';
-
+    syncRows();
     overlay.dataset.nodeId = nodeId;
     overlay.style.display = 'flex';
 }
@@ -208,14 +215,14 @@ function openNodeEditor(nodeId, node) {
 function saveNodeEditor() {
     const overlay = document.getElementById('node-editor-overlay');
     const nodeId = overlay.dataset.nodeId;
-    const node = editor.drawflow.Home.data[nodeId];
+    const node = editor.drawflow.drawflow.Home.data[nodeId];
     if (!node) { closeNodeEditor(); return; }
     document.querySelectorAll('#node-editor-body [data-param]').forEach(el => {
         const p = el.dataset.param;
         const row = el.closest('.ne-row');
-        if (row && row.style.display === 'none') return; // gizli (GQA disi n_kv_groups) -> atla
+        if (row && row.style.display === 'none') return; // secimle ilgisiz (gizli) ayar -> atla
         if (el.tagName === 'SELECT') node.data[p] = el.value;
-        else node.data[p] = parseFloat(el.value) || parseInt(el.value) || 0;
+        else node.data[p] = Number(el.value) || 0;
     });
     // Node HTML'ini yeniden uret ve guncelle
     refreshNodeHtml(nodeId, node);
@@ -240,7 +247,7 @@ function refreshNodeHtml(nodeId, node) {
 }
 
 function autoConnectNode(newId, x, y) {
-    const dfData = editor.drawflow.Home.data;
+    const dfData = editor.drawflow.drawflow.Home.data;
     const allIds = Object.keys(dfData).map(Number).filter(id => id !== newId);
     if (allIds.length === 0) return;
     let closestId = null;
@@ -253,15 +260,10 @@ function autoConnectNode(newId, x, y) {
     if (closestId == null) return;
     const newNode = dfData[newId];
     const closestNode = dfData[closestId];
-    const newHasInput = newNode.inputs && Object.keys(newNode.inputs).length > 0;
-    const newHasOutput = newNode.outputs && Object.keys(newNode.outputs).length > 0;
-    const closestHasOutput = closestNode.outputs && Object.keys(closestNode.outputs).length > 0;
-    const closestHasInput = closestNode.inputs && Object.keys(closestNode.inputs).length > 0;
-    if (y > closestNode.pos_y && newHasInput && closestHasOutput) {
-        editor.addConnection(closestId, newId, 'output_1', 'input_1');
-    } else if (y < closestNode.pos_y && newHasOutput && closestHasInput) {
-        editor.addConnection(newId, closestId, 'output_1', 'input_1');
-    }
+    const [from, to] = y > closestNode.pos_y ? [closestNode, newNode] : [newNode, closestNode];
+    // Yalnizca bos girise baglanir: dolu girise ikinci baglanti gecersiz bir model olurdu
+    const freeInput = Object.keys(to.inputs).find(name => to.inputs[name].connections.length === 0);
+    if (freeInput && Object.keys(from.outputs).length > 0) editor.addConnection(from.id, to.id, 'output_1', freeInput);
 }
 
 function cycleParamValue(el) {
@@ -276,11 +278,11 @@ function cycleParamValue(el) {
     const nodeEl = el.closest('.drawflow-node');
     if (nodeEl) {
         const nodeId = nodeEl.id.replace('node-', '');
-        const node = editor.drawflow.Home.data[nodeId];
+        const node = editor.drawflow.drawflow.Home.data[nodeId];
         if (node && node.data) {
             node.data[paramKey] = newVal;
-            // GQA secilince/kaldirinca node'u yeniden ciz (n_kv_groups satiri eklenir/silinir)
-            if (paramKey === 'attn_type') refreshNodeHtml(nodeId, node);
+            // Secime bagli satirlar (n_kv_groups, uzman sayilari...) eklenir/silinir
+            refreshNodeHtml(nodeId, node);
         }
     }
     pushUndoState();
@@ -309,8 +311,11 @@ function editNodeParam(el) {
         const nodeEl = span.closest('.drawflow-node');
         if (nodeEl && paramKey) {
             const nodeId = nodeEl.id.replace('node-', '');
-            const node = editor.drawflow.Home.data[nodeId];
-            if (node && node.data) node.data[paramKey] = parseFloat(newVal) || parseInt(newVal) || 0;
+            const node = editor.drawflow.drawflow.Home.data[nodeId];
+            if (node && node.data) {
+                node.data[paramKey] = Number(newVal) || 0;
+                refreshNodeHtml(nodeId, node);
+            }
         }
         pushUndoState();
         scheduleCodeGen();
@@ -319,51 +324,25 @@ function editNodeParam(el) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(); if (e.key === 'Escape') { input.value = currentVal; finish(); } });
 }
 
+// LM Head'e ulasmayan node'lari soluk gosterir ve dogrulama mesajlarini yeniler
 function markOrphanNodes() {
-    const exportData = editor.export();
-    const dfNodes = exportData.drawflow.Home.data;
-    const nodeIds = Object.keys(dfNodes);
-    if (nodeIds.length === 0) return;
-    const outNeighbors = {};
-    nodeIds.forEach(id => { outNeighbors[id] = []; });
-    nodeIds.forEach(id => {
-        const node = dfNodes[id];
-        if (node.outputs) Object.values(node.outputs).forEach(out => { if (out.connections) out.connections.forEach(conn => outNeighbors[id].push(String(conn.node))); });
-    });
-    const startIds = nodeIds.filter(id => {
-        const node = dfNodes[id];
-        return !node.inputs || !Object.values(node.inputs).some(inp => inp.connections && inp.connections.length > 0);
-    });
-    const visited = new Set();
-    function dfs(id) { if (visited.has(id)) return; visited.add(id); (outNeighbors[id] || []).forEach(nextId => dfs(nextId)); }
-    if (startIds.length > 0) startIds.forEach(id => dfs(id));
-    else if (nodeIds.length > 0) visited.add(nodeIds[0]);
-    nodeIds.forEach(id => {
+    const orphans = validateArchitecture().orphans.map(n => String(n.id));
+    Object.keys(editor.drawflow.drawflow.Home.data).forEach(id => {
         const el = document.querySelector(`#node-${id}`);
-        if (!el) return;
-        if (visited.has(id)) el.classList.remove('orphan-node'); else el.classList.add('orphan-node');
+        if (el) el.classList.toggle('orphan-node', orphans.includes(id));
     });
-    validateArchitecture();
+}
+
+function defaultNodeData(type) {
+    const comp = findComponentById(type), cfg = getModelConfig(), data = {};
+    ((comp && comp.params) || []).forEach(p => { data[p] = defaultParam(type, p, cfg); });
+    return data;
 }
 
 function addNodeToDrawflow(type, label, x, y, inputs, outputs, data) {
-    data = data || {};
     const comp = findComponentById(type);
     const html = buildNodeHtml(type, comp, comp ? comp.label : label, data);
     return editor.addNode(type, inputs, outputs, x, y, type, data, html);
-}
-
-function getModelConfig() {
-    return {
-        n_embd: cfgVal('cfg-n-embd', 16),
-        vocab_size: cfgVal('cfg-vocab', 65),
-        block_size: cfgVal('cfg-block', 16),
-        n_head: cfgVal('cfg-n-head', 4),
-        n_kv_groups: cfgVal('cfg-n-kv-groups', 2),
-        n_layer: cfgVal('cfg-n-layer', 1),
-        learning_rate: cfgVal('cfg-lr', 0.01, true),
-        train_steps: cfgVal('cfg-steps', 30),
-    };
 }
 
 function buildNodeHtml(type, comp, label, data) {
@@ -376,8 +355,14 @@ function buildNodeHtml(type, comp, label, data) {
         const posType = data.pos_type || 'none';
         const nHead = data.n_head || 4;
         const nKvGroups = data.n_kv_groups || 2;
-        paramHtml += '<div class="block-flow">Norm-Attn-+-Norm-MLP-+</div>';
+        const flows = { post: 'Attn-Norm-+-MLP-Norm-+', sandwich: 'Norm-Attn-Norm-+-Norm-MLP-Norm-+', sandwich_residual: 'Norm-Attn-+-Norm-Norm-MLP-+-Norm' };
+        paramHtml += '<div class="block-flow">' + (data.residual_type === 'parallel' ? 'Norm-(Attn & MLP)-+' : flows[data.norm_pos] || 'Norm-Attn-+-Norm-MLP-+') + '</div>';
         paramHtml += '<div class="block-nx">x' + nLayer + '</div>';
+        if (data.loop_count > 1) {
+            const prelude = data.loop_prelude || 0, coda = data.loop_coda || 0;
+            const parts = [prelude > 0 ? prelude + ' giris' : '', (nLayer - prelude - coda) + ' katman x ' + data.loop_count + ' tur', coda > 0 ? coda + ' cikis' : ''];
+            paramHtml += ' <div class="block-loop">&#8635; ' + parts.filter(Boolean).join(' &rarr; ') + '</div>';
+        }
         paramHtml += '<div class="node-param"><span class="param-label">Norm:</span><span class="param-value cycle" data-param="norm_type">' + normType + '</span></div>';
         paramHtml += '<div class="node-param"><span class="param-label">Attn:</span><span class="param-value cycle" data-param="attn_type">' + attnType + '</span></div>';
         paramHtml += '<div class="node-param"><span class="param-label">MLP:</span><span class="param-value cycle" data-param="mlp_type">' + mlpType + '</span></div>';
@@ -386,15 +371,33 @@ function buildNodeHtml(type, comp, label, data) {
         if (attnType === 'grouped_query_attention') {
             paramHtml += '<div class="node-param"><span class="param-label">n_kv_groups:</span><span class="param-value" data-param="n_kv_groups">' + nKvGroups + '</span></div>';
         }
+        // Diger ayarlardan yalnizca gecerli ve varsayilandan farkli olanlar (tamami: cift tikla)
+        const shown = ['norm_type', 'attn_type', 'mlp_type', 'pos_type', 'n_head', 'n_kv_groups'];
+        const always = ['n_experts', 'n_active_experts', 'mla_latent_dim'];
+        ((comp && comp.params) || []).filter(p => !shown.includes(p) && isParamVisible(p, data)).forEach(p => {
+            const val = data[p] !== undefined ? data[p] : BLOCK_PARAM_DEFAULTS[p];
+            if (val === BLOCK_PARAM_DEFAULTS[p] && !always.includes(p)) return;
+            paramHtml += '<div class="node-param"><span class="param-label">' + p + ':</span><span class="param-value' + (CYCLE_PARAMS[p] ? ' cycle' : '') + '" data-param="' + p + '">' + val + '</span></div>';
+        });
+    } else if (type === 'encoder_block') {
+        const nLayer = parseInt(document.getElementById('cfg-n-layer').value) || 1;
+        const normType = data.norm_type || 'layernorm';
+        const mlpType = data.mlp_type || 'gelu';
+        const nHead = data.n_head || 4;
+        paramHtml += '<div class="block-flow">Norm-BidirAttn-+-Norm-MLP-+</div>';
+        paramHtml += '<div class="block-nx">x' + nLayer + '</div>';
+        paramHtml += '<div class="node-param"><span class="param-label">Norm:</span><span class="param-value cycle" data-param="norm_type">' + normType + '</span></div>';
+        paramHtml += '<div class="node-param"><span class="param-label">MLP:</span><span class="param-value cycle" data-param="mlp_type">' + mlpType + '</span></div>';
+        paramHtml += '<div class="node-param"><span class="param-label">n_head:</span><span class="param-value" data-param="n_head">' + nHead + '</span></div>';
     } else if (comp && comp.params && comp.params.length > 0) {
         comp.params.forEach(p => {
-            const val = data[p] !== undefined ? data[p] : (p === 'merge_count' ? 100 : p === 'vocab_size' ? 200 : p === 'n_head' ? 4 : p === 'n_kv_groups' ? 2 : '');
+            const val = data[p] !== undefined ? data[p] : defaultParam(type, p, getModelConfig());
             const isCycle = CYCLE_PARAMS[p] ? ' cycle' : '';
             paramHtml += '<div class="node-param"><span class="param-label">' + p + ':</span><span class="param-value' + isCycle + '" data-param="' + p + '">' + val + '</span></div>';
         });
     }
     const title = comp ? comp.label : label;
-    const content = type === 'transformer_block' ? paramHtml : ('Tip: ' + type.toUpperCase() + paramHtml);
+    const content = (type === 'transformer_block' || type === 'encoder_block') ? paramHtml : ('Tip: ' + type.toUpperCase() + paramHtml);
     return '<div class="title">' + title + '</div><div class="content">' + content + '</div>';
 }
 
@@ -402,11 +405,7 @@ function loadPreset(key) {
     if (!key) return;
     clearCanvas();
     const preset = COMPONENT_PRESETS[key];
-    if (preset.config) {
-        if (preset.config.n_layer) document.getElementById('cfg-n-layer').value = preset.config.n_layer;
-        if (preset.config.n_head) document.getElementById('cfg-n-head').value = preset.config.n_head;
-        if (preset.config.n_kv_groups) document.getElementById('cfg-n-kv-groups').value = preset.config.n_kv_groups;
-    }
+    applyModelConfig(preset.config);
 
     // Tum drawflow data yapisini elle insa edip import et (en guvenilir yontem)
     const data = {};
@@ -416,19 +415,7 @@ function loadPreset(key) {
         const label = comp ? comp.label : n.type.toUpperCase();
         const numIn = comp ? comp.inputs : 1;
         const numOut = comp ? comp.outputs : 1;
-        let nodeData = {};
-        if (comp && comp.params) {
-            comp.params.forEach(p => {
-                if (p === 'merge_count') nodeData[p] = 100;
-                else if (p === 'vocab_size') nodeData[p] = 200;
-                else if (p === 'n_head') nodeData[p] = (preset.config && preset.config.n_head) || 4;
-                else if (p === 'n_kv_groups') nodeData[p] = (preset.config && preset.config.n_kv_groups) || 2;
-                else if (p === 'norm_type') nodeData[p] = (preset.blockConfig && preset.blockConfig.norm_type) || 'rmsnorm';
-                else if (p === 'attn_type') nodeData[p] = (preset.blockConfig && preset.blockConfig.attn_type) || 'attention';
-                else if (p === 'mlp_type') nodeData[p] = (preset.blockConfig && preset.blockConfig.mlp_type) || 'swiglu';
-                else if (p === 'pos_type') nodeData[p] = (preset.blockConfig && preset.blockConfig.pos_type) || 'none';
-            });
-        }
+        const nodeData = Object.assign(defaultNodeData(n.type), BLOCK_NODES.includes(n.type) ? preset.blockConfig : {});
         const inputs = {};
         for (let i = 1; i <= numIn; i++) inputs['input_' + i] = { connections: [] };
         const outputs = {};
@@ -446,12 +433,13 @@ function loadPreset(key) {
             pos_y: n.y
         };
     });
-    preset.connections.forEach(([fromIdx, toIdx]) => {
+    preset.connections.forEach(([fromIdx, toIdx, inputNo]) => {
+        const input = 'input_' + (inputNo || 1);
         const fromId = fromIdx + 1;
         const toId = toIdx + 1;
         if (data[fromId] && data[toId]) {
-            if (data[fromId].outputs['output_1']) data[fromId].outputs['output_1'].connections.push({ node: String(toId), output: 'input_1' });
-            if (data[toId].inputs['input_1']) data[toId].inputs['input_1'].connections.push({ node: String(fromId), input: 'output_1' });
+            if (data[fromId].outputs['output_1']) data[fromId].outputs['output_1'].connections.push({ node: String(toId), output: input });
+            if (data[toId].inputs[input]) data[toId].inputs[input].connections.push({ node: String(fromId), input: 'output_1' });
         }
     });
 
@@ -468,69 +456,49 @@ function findComponentById(id) {
 }
 
 function validateArchitecture() {
-    const errors = [];
-    const warnings = [];
-    const exportData = editor.export();
-    const dfNodes = exportData.drawflow.Home.data;
-    const nodeIds = Object.keys(dfNodes);
-    if (nodeIds.length === 0) { showValidation(errors, warnings); return; }
-    const types = nodeIds.map(id => dfNodes[id].name);
-    const hasTokenizer = types.some(t => t.includes('tokenizer'));
-    const hasEmbedding = types.includes('embedding');
-    const hasOutput = types.includes('output');
-    const hasAttention = types.some(t => t === 'attention' || t === 'grouped_query_attention' || t === 'multi_query_attention' || t === 'transformer_block');
-    if (!hasTokenizer && !hasEmbedding) errors.push('Tokenizer veya Embedding eksik');
-    if (!hasOutput) errors.push('LM Head (Cikis) node\'u eksik');
-    if (!hasAttention) warnings.push('Attention yok - model baglam ogrenemez');
-    const n_embd = cfgVal('cfg-n-embd', 16);
-    const n_head = cfgVal('cfg-n-head', 4);
-    if (n_embd % n_head !== 0) errors.push(`n_embd (${n_embd}) n_head (${n_head}) ile bolunmuyor`);
-    const n_kv_groups = cfgVal('cfg-n-kv-groups', 2);
-    if (types.includes('grouped_query_attention') || (types.includes('transformer_block') && nodeIds.some(id => dfNodes[id].data && dfNodes[id].data.attn_type === 'grouped_query_attention'))) {
-        if (n_head % n_kv_groups !== 0) errors.push(`GQA: n_head (${n_head}) n_kv_groups (${n_kv_groups}) ile bolunmuyor`);
-    }
-    const orphanCount = nodeIds.filter(id => {
-        const el = document.getElementById('node-' + id);
-        return el && el.classList.contains('orphan-node');
-    }).length;
-    if (orphanCount > 0) warnings.push(`${orphanCount} baglantisiz node var`);
-    showValidation(errors, warnings);
+    const model = readCanvasModel();
+    showValidation(model.empty ? [] : model.errors, model.warnings);
+    return model;
 }
 
 function showValidation(errors, warnings) {
-    const container = document.getElementById('validation-msg');
-    container.innerHTML = '';
-    errors.forEach(e => { container.innerHTML += `<div class="val-error">${e}</div>`; });
-    warnings.forEach(w => { container.innerHTML += `<div class="val-warn">${w}</div>`; });
+    const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    document.getElementById('validation-msg').innerHTML = errors.map(e => `<div class="val-error">${escape(e)}</div>`)
+        .concat(warnings.map(w => `<div class="val-warn">${escape(w)}</div>`)).join('');
 }
 
 function updateModelStats() {
-    const cfg = getModelConfig();
-    const exportData = editor.export();
-    const chain = traceConnectedChain(exportData);
-    const types = new Set(chain.map(n => n.name));
-    const n_layer = cfg.n_layer || 1;
-    const n_embd = cfg.n_embd || 16;
-    const vocab_size = cfg.vocab_size || 65;
-    const block_size = cfg.block_size || 16;
-    let params = vocab_size * n_embd + block_size * n_embd;
-    let layerParams = 0;
-    if (types.has('attention') || types.has('grouped_query_attention') || types.has('transformer_block')) layerParams += 4 * n_embd * n_embd;
-    if (types.has('swiglu') || (types.has('transformer_block'))) layerParams += 3 * n_embd * 4 * n_embd;
-    else if (types.has('relu') || types.has('gelu')) layerParams += 2 * n_embd * 4 * n_embd;
-    if (types.has('transformer_block')) layerParams = 4 * n_embd * n_embd + 3 * n_embd * 4 * n_embd;
-    params += n_layer * layerParams + vocab_size * n_embd;
-    const sizeMB = (params * 4 / 1024 / 1024).toFixed(1);
-    const flopsPerToken = 2 * params;
-    document.getElementById('stat-params').textContent = params > 1000000 ? (params / 1000000).toFixed(1) + 'M' : params > 1000 ? (params / 1000).toFixed(1) + 'K' : params;
-    document.getElementById('stat-size').textContent = sizeMB + ' MB';
-    document.getElementById('stat-flops').textContent = flopsPerToken > 1000000 ? (flopsPerToken / 1000000).toFixed(1) + 'M' : flopsPerToken > 1000 ? (flopsPerToken / 1000).toFixed(1) + 'K' : flopsPerToken;
+    const model = readCanvasModel();
+    const show = (id, text) => { document.getElementById(id).textContent = text; };
+    if (model.errors.length > 0) { ['stat-params', 'stat-size', 'stat-flops'].forEach(id => show(id, '-')); return; }
+    const { params, flops } = countCanvasModel(model, model.cfg.vocab_size);
+    const short = n => n > 1000000 ? (n / 1000000).toFixed(1) + 'M' : n > 1000 ? (n / 1000).toFixed(1) + 'K' : String(n);
+    document.getElementById('stat-params').dataset.raw = params;
+    show('stat-params', short(params));
+    show('stat-size', formatSize(params * 4));
+    show('stat-flops', short(flops));
+}
+
+// Yalnizca bu tuvalde ise yarayan ayarlari goster
+function syncConfigVisibility() {
+    const nodes = Object.values(editor.drawflow.drawflow.Home.data);
+    const show = (id, visible) => {
+        const field = document.getElementById(id).closest('label');
+        if (field) field.style.display = visible ? '' : 'none';
+    };
+    document.getElementById('bert-config').style.display = nodes.some(n => n.name === 'encoder_block') ? 'block' : 'none';
+    show('cfg-warmup-steps', getModelConfig().lr_schedule === 'warmup_cosine');
+    show('cfg-n-kv-groups', nodes.some(n => n.name === 'grouped_query_attention' || n.data.attn_type === 'grouped_query_attention'));
 }
 
 function scheduleCodeGen() {
     clearTimeout(codeGenTimer);
+    syncConfigVisibility();
     updateModelStats();
-    codeGenTimer = setTimeout(() => { generateCode(); }, 600);
+    codeGenTimer = setTimeout(() => {
+        if (Object.keys(editor.drawflow.drawflow.Home.data).length === 0) return;
+        if (shownCodeKind === 'pt') generatePyTorchCode(); else generateCode();
+    }, 600);
 }
 
 async function loadDatasets() {
@@ -538,7 +506,7 @@ async function loadDatasets() {
     const info = document.getElementById('dataset-info');
     sel.innerHTML = '<option value="">-- Veri Seti Secin --</option>';
     try {
-        const resp = await fetch('http://localhost:5000/api/datasets');
+        const resp = await fetch('/api/datasets');
         const datasets = await resp.json();
         datasets.forEach(ds => {
             const opt = document.createElement('option');
@@ -548,15 +516,19 @@ async function loadDatasets() {
             opt.dataset.sample = ds.sample;
             sel.appendChild(opt);
         });
-        if (datasets.length > 0) { sel.value = currentDataset; onDatasetChange(currentDataset); }
+        if (datasets.length > 0) {
+            if (!datasets.some(ds => ds.filename === currentDataset)) currentDataset = datasets[0].filename;
+            sel.value = currentDataset;
+            onDatasetChange(currentDataset);
+        }
     } catch (e) {
-        sel.innerHTML = '<option value="names.txt">Names (Yerel)</option>';
-        info.textContent = 'Sunucuya baglanilamadi.';
+        sel.innerHTML = '<option value="">Ornek metinler (sunucu yok)</option>';
+        info.textContent = 'Veri setleri icin: python3 python_core/server.py';
     }
 }
 
 function onDatasetChange(val) {
-    currentDataset = val;
+    currentDataset = val || 'names.txt';
     const info = document.getElementById('dataset-info');
     const opt = document.querySelector(`#dataset-select option[value="${val}"]`);
     if (opt && opt.dataset.lines) info.innerHTML = `${opt.dataset.lines} satir <span class="dataset-badge">${val}</span>`;
@@ -568,7 +540,7 @@ async function uploadDataset(input) {
     const info = document.getElementById('dataset-info'); info.textContent = 'Yukleniyor...';
     try {
         const formData = new FormData(); formData.append('file', file);
-        const resp = await fetch('http://localhost:5000/api/datasets/upload', { method: 'POST', body: formData });
+        const resp = await fetch('/api/datasets/upload', { method: 'POST', body: formData });
         const result = await resp.json();
         if (result.error) info.textContent = 'Hata: ' + result.error;
         else { currentDataset = result.filename; await loadDatasets(); info.textContent = `Yuklendi! ${result.lines} satir`; }
@@ -581,7 +553,8 @@ function formatSize(bytes) { if (bytes < 1024) return bytes + ' B'; if (bytes < 
 function clearCanvas() {
     editor.clear(); closeCodePanel(); closeConsole(); closeInference();
     undoStack = []; redoStack = [];
-    if (window.lossChart) { window.lossChart.data.labels = []; window.lossChart.data.datasets[0].data = []; window.lossChart.update(); }
+    resetLossChart();
+    validateArchitecture(); updateModelStats();
 }
 
 function closeCodePanel() { document.getElementById('code-panel').style.display = 'none'; }
@@ -620,15 +593,19 @@ function saveArchitecture() {
     showToast('Mimari kaydedildi!', 'success');
 }
 
+function restoreArchitecture(data) {
+    editor.import(data.drawflow);
+    applyModelConfig(data.config || {});
+    const select = document.getElementById('dataset-select');
+    if (data.dataset && [...select.options].some(o => o.value === data.dataset)) { select.value = data.dataset; onDatasetChange(data.dataset); }
+    markOrphanNodes(); undoStack = []; redoStack = []; pushUndoState(); scheduleCodeGen();
+}
+
 function loadArchitecture() {
     const saved = localStorage.getItem('llm_arch_save');
     if (!saved) { showToast('Kayitli mimari yok', 'warn'); return; }
     try {
-        const data = JSON.parse(saved);
-        editor.import(data.drawflow);
-        if (data.config) Object.entries(data.config).forEach(([key, val]) => { const el = document.getElementById('cfg-' + key.replace('_', '-')); if (el) el.value = val; });
-        if (data.dataset) { currentDataset = data.dataset; document.getElementById('dataset-select').value = data.dataset; }
-        markOrphanNodes(); undoStack = []; redoStack = []; pushUndoState(); scheduleCodeGen();
+        restoreArchitecture(JSON.parse(saved));
         showToast('Mimari yuklendi!', 'success');
     } catch (e) { showToast('Yukleme hatasi: ' + e.message, 'error'); }
 }
@@ -649,11 +626,7 @@ function importArchitecture() {
         const reader = new FileReader();
         reader.onload = (ev) => {
             try {
-                const data = JSON.parse(ev.target.result);
-                editor.import(data.drawflow);
-                if (data.config) Object.entries(data.config).forEach(([key, val]) => { const el = document.getElementById('cfg-' + key.replace('_', '-')); if (el) el.value = val; });
-                if (data.dataset) { currentDataset = data.dataset; document.getElementById('dataset-select').value = data.dataset; }
-                markOrphanNodes(); undoStack = []; redoStack = []; pushUndoState(); scheduleCodeGen();
+                restoreArchitecture(JSON.parse(ev.target.result));
                 showToast('Ice aktarildi!', 'success');
             } catch (err) { showToast('Gecersiz dosya', 'error'); }
         };
@@ -683,37 +656,3 @@ function showToast(msg, type) {
 
 function showOnboarding() { document.getElementById('onboarding-overlay').style.display = 'flex'; localStorage.setItem('llm_onboarding_seen', '1'); }
 function hideOnboarding() { document.getElementById('onboarding-overlay').style.display = 'none'; }
-
-function runInference() {
-    const prompt = document.getElementById('inf-prompt').value;
-    const temp = parseFloat(document.getElementById('inf-temp').value) || 0.8;
-    const maxTokens = parseInt(document.getElementById('inf-max').value) || 30;
-    const output = document.getElementById('inference-output');
-    output.textContent = 'Uretiyor...';
-    const code = document.getElementById('code-output').textContent;
-    if (!code || !window.pyodide) { output.textContent = 'Once kodu Pyodide ile calistirin.'; return; }
-    const infCode = generateInferenceCode(prompt, temp, maxTokens);
-    window.pyodide.runPythonAsync(infCode).then(() => {
-        output.textContent = window.pyodide.runPython('_last_generated_text') || '(cikti yok)';
-    }).catch(err => { output.textContent = 'Hata: ' + err.message; });
-}
-
-function generateInferenceCode(prompt, temp, maxTokens) {
-    return `
-_last_generated_text = ""
-try:
-    clear_cache()
-    token_id = BOS
-    sample = []
-    for pos_id in range(${maxTokens}):
-        logits = forward(token_id if token_id < vocab_size else 0, pos_id)
-        probs = softmax([l * ${(1/temp).toFixed(2)} for l in logits])
-        token_id = random.choices(range(len(probs)), weights=[p.data for p in probs])[0]
-        if token_id == BOS: break
-        if token_id < len(tok.vocab) if hasattr(tok, 'vocab') else len(tok.uchars): sample.append(token_id)
-    _last_generated_text = tok.decode(sample)
-    print('Uretilen:', _last_generated_text)
-except Exception as e:
-    _last_generated_text = "Hata: " + str(e)
-`;
-}

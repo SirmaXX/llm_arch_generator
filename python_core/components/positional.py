@@ -8,15 +8,23 @@ COMPONENT_META = {
             "description": "Rotary Position Embedding: Llama, Mistral, Gemma'da kullanilan rotasyon bazli pozisyon kodlamasi. Q ve K vektorlerini dondurur.",
             "inputs": 1,
             "outputs": 1,
-            "params": ["n_head", "max_seq_len"]
+            "params": []
+        },
+        {
+            "id": "ntk_rope",
+            "label": "NTK-alpha RoPE",
+            "description": "RoPE tabanini alpha ile buyutur; ayni model daha uzun baglama genellenir. Hunyuan / HY-MT.",
+            "inputs": 1,
+            "outputs": 1,
+            "params": ["rope_alpha"]
         },
         {
             "id": "alibi",
             "label": "ALiBi Position Bias",
-            "description": "Attention with Linear Biases: Uzaklikla dogrusal olarak artan bias ekler. Uzun dizilerde sifir-shot genelleme saglar.",
+            "description": "Attention with Linear Biases: Uzaklikla dogrusal olarak artan bias ekler. Egitimdekinden uzun dizilere genellenir (BLOOM, MPT).",
             "inputs": 1,
             "outputs": 1,
-            "params": ["n_head"]
+            "params": []
         },
         {
             "id": "relative_position_bias",
@@ -24,7 +32,7 @@ COMPONENT_META = {
             "description": "T5 tarzi goreceli pozisyon bias'i. Query-Key arasindaki mesafeye gore ogrenilebilir bias ekler.",
             "inputs": 1,
             "outputs": 1,
-            "params": ["n_head"]
+            "params": []
         }
     ]
 }

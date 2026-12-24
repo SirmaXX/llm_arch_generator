@@ -13,6 +13,8 @@ COPY datasets/ datasets/
 RUN useradd -m appuser && chown -R appuser /app
 USER appuser
 
+# Konteyner icinde tum arayuzleri dinle; disariya acilan port docker run -p ile secilir
+ENV LLM_HOST=0.0.0.0
 EXPOSE 5000
 
 CMD ["python3", "python_core/server.py"]

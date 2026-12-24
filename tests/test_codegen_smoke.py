@@ -16,9 +16,10 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "python_core"))
 
 from autograd import Value
-from components.attention import multi_head_attention, grouped_query_attention, multi_query_attention
+from components.attention import multi_head_attention, grouped_query_attention, multi_query_attention, bidirectional_attention
+from components.composite import encoder_block
 from components.mlp import swiglu_mlp, relu_mlp, gelu_mlp, glu_mlp, geglu_mlp
-from components.normalization import rmsnorm, layernorm, batchnorm
+from components.normalization import rmsnorm, layernorm
 
 
 def matrix(nout, nin, std=0.08):
@@ -185,14 +186,129 @@ class TestModelSmoke(unittest.TestCase):
 
 class TestGELUCorrectness(unittest.TestCase):
     def test_gelu_matches_reference(self):
-        # GELU(1.0) tanh-approx referansi ~= 0.8412
         h_in = [Value(1.0)]
-        # tek katmanli identity-like: w1 = [[1]], w2 = [[1]]
         w1 = [[Value(1.0)]]
         w2 = [[Value(1.0)]]
         out = gelu_mlp(h_in, w1, w2)
         ref = 0.5 * 1.0 * (1 + math.tanh(0.7978845608 * (1.0 + 0.044715)))
         self.assertAlmostEqual(out[0].data, ref, places=4)
+
+
+class TestBidirectionalAttention(unittest.TestCase):
+    def test_bidir_attn_forward_shape(self):
+        n_embd, n_head = 8, 4
+        head_dim = n_embd // n_head
+        T = 3
+        x_list = [[Value(random.gauss(0, 0.1)) for _ in range(n_embd)] for _ in range(T)]
+        wq = matrix(n_embd, n_embd)
+        wk = matrix(n_embd, n_embd)
+        wv = matrix(n_embd, n_embd)
+        wo = matrix(n_embd, n_embd)
+        out = bidirectional_attention(x_list, wq, wk, wv, wo, n_head=n_head)
+        self.assertEqual(len(out), T)
+        self.assertEqual(len(out[0]), n_embd)
+
+    def test_bidir_attn_backward(self):
+        n_embd, n_head = 4, 2
+        T = 3
+        x_list = [[Value(random.gauss(0, 0.1)) for _ in range(n_embd)] for _ in range(T)]
+        wq = matrix(n_embd, n_embd)
+        wk = matrix(n_embd, n_embd)
+        wv = matrix(n_embd, n_embd)
+        wo = matrix(n_embd, n_embd)
+        out = bidirectional_attention(x_list, wq, wk, wv, wo, n_head=n_head)
+        loss = sum(sum(xi for xi in pos) for pos in out)
+        loss.backward()
+        for row in wq:
+            for p in row:
+                self.assertIsNotNone(p.grad)
+
+    def test_bidir_attn_different_positions(self):
+        n_embd, n_head = 4, 2
+        T = 3
+        x_list = [[Value(random.gauss(0, 0.5)) for _ in range(n_embd)] for _ in range(T)]
+        wq = matrix(n_embd, n_embd)
+        wk = matrix(n_embd, n_embd)
+        wv = matrix(n_embd, n_embd)
+        wo = matrix(n_embd, n_embd)
+        out = bidirectional_attention(x_list, wq, wk, wv, wo, n_head=n_head)
+        for t in range(T):
+            self.assertEqual(len(out[t]), n_embd)
+
+
+class TestEncoderBlock(unittest.TestCase):
+    def test_encoder_block_forward(self):
+        n_embd = 6
+        T = 3
+        x_list = [[Value(random.gauss(0, 0.1)) for _ in range(n_embd)] for _ in range(T)]
+        wq = matrix(n_embd, n_embd)
+        wk = matrix(n_embd, n_embd)
+        wv = matrix(n_embd, n_embd)
+        wo = matrix(n_embd, n_embd)
+        w1 = matrix(4 * n_embd, n_embd)
+        w2 = matrix(n_embd, 4 * n_embd)
+        mlp_w = (w1, w2)
+        out = encoder_block(x_list, rmsnorm, bidirectional_attention, relu_mlp,
+                            wq, wk, wv, wo, mlp_w, n_head=3)
+        self.assertEqual(len(out), T)
+        self.assertEqual(len(out[0]), n_embd)
+
+    def test_encoder_block_backward(self):
+        n_embd = 6
+        T = 3
+        x_list = [[Value(random.gauss(0, 0.1)) for _ in range(n_embd)] for _ in range(T)]
+        wq = matrix(n_embd, n_embd)
+        wk = matrix(n_embd, n_embd)
+        wv = matrix(n_embd, n_embd)
+        wo = matrix(n_embd, n_embd)
+        w1 = matrix(4 * n_embd, n_embd)
+        w2 = matrix(n_embd, 4 * n_embd)
+        mlp_w = (w1, w2)
+        out = encoder_block(x_list, rmsnorm, bidirectional_attention, relu_mlp,
+                            wq, wk, wv, wo, mlp_w, n_head=3)
+        loss = sum(sum(xi for xi in pos) for pos in out)
+        loss.backward()
+        for row in wq:
+            for p in row:
+                self.assertIsNotNone(p.grad)
+
+    def test_encoder_block_trains_stable(self):
+        random.seed(0)
+        n_embd, n_head = 8, 4
+        T = 4
+        steps = 20
+        wq = matrix(n_embd, n_embd, std=0.05)
+        wk = matrix(n_embd, n_embd, std=0.05)
+        wv = matrix(n_embd, n_embd, std=0.05)
+        wo = matrix(n_embd, n_embd, std=0.05)
+        w1 = matrix(4 * n_embd, n_embd, std=0.05)
+        w2 = matrix(n_embd, 4 * n_embd, std=0.05)
+        wte = matrix(8, n_embd, std=0.05)
+        mlp_w = (w1, w2)
+        params = [p for m in [wq, wk, wv, wo, w1, w2, wte] for row in m for p in row]
+        doc = "abacabad"
+        uchars = sorted(set(doc))
+        history = []
+        for step in range(steps):
+            input_ids = [uchars.index(c) for c in doc[:T]]
+            x_list = [wte[tid] for tid in input_ids]
+            out = encoder_block(x_list, rmsnorm, bidirectional_attention, relu_mlp,
+                                wq, wk, wv, wo, mlp_w, n_head=n_head)
+            losses = []
+            for i in range(T):
+                target = wte[input_ids[i]]
+                for j in range(n_embd):
+                    diff = (out[i][j] - target[j]) ** 2
+                    losses.append(diff)
+            loss = sum(losses) / len(losses)
+            loss.backward()
+            lr = 0.05 * (1 - step / steps)
+            for p in params:
+                p.data -= lr * p.grad
+                p.grad = 0
+            history.append(loss.data)
+        self.assertTrue(all(math.isfinite(v) for v in history),
+                        "Encoder training produced non-finite loss")
 
 
 if __name__ == "__main__":
